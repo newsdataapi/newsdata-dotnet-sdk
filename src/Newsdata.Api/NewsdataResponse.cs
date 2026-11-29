@@ -45,11 +45,13 @@ public sealed class NewsdataResponse
     /// Decode <see cref="Results"/> as a list of articles. Returns an empty
     /// list when <c>Results</c> is empty or not a JSON array.
     /// </summary>
+    /// <exception cref="Exceptions.NewsdataException">The articles cannot be
+    /// decoded; the <see cref="JsonException"/> is the inner exception.</exception>
     public IReadOnlyList<Article> GetArticles()
     {
         if (Results.ValueKind != JsonValueKind.Array)
             return Array.Empty<Article>();
-        return Results.Deserialize<List<Article>>(JsonOptions) ?? new List<Article>();
+        return Decode<Article>();
     }
 
     /// <summary>
@@ -61,11 +63,25 @@ public sealed class NewsdataResponse
     /// whose articles spell the same data differently (<c>link</c>,
     /// <c>pubDate</c>, <c>article_id</c>).</para>
     /// </summary>
+    /// <exception cref="Exceptions.NewsdataException">The articles cannot be
+    /// decoded; the <see cref="JsonException"/> is the inner exception.</exception>
     public IReadOnlyList<ArticleV2> GetArticlesV2()
     {
         if (Results.ValueKind != JsonValueKind.Array)
             return Array.Empty<ArticleV2>();
-        return Results.Deserialize<List<ArticleV2>>(JsonOptions) ?? new List<ArticleV2>();
+        return Decode<ArticleV2>();
+    }
+
+    private List<T> Decode<T>()
+    {
+        try
+        {
+            return Results.Deserialize<List<T>>(JsonOptions) ?? new List<T>();
+        }
+        catch (JsonException e)
+        {
+            throw new Exceptions.NewsdataException($"could not decode the articles: {e.Message}", e);
+        }
     }
 
     /// <summary>

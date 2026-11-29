@@ -7,7 +7,7 @@ namespace Newsdata.Api;
 /// <summary>
 /// Static configuration: base URL, endpoint paths, HTTP defaults, and the
 /// per-endpoint accepted-parameter sets. Mirrors the server-side filter
-/// mapping and the official Python/PHP/Node/Go/Dart/Java clients.
+/// mapping.
 /// </summary>
 internal static class Constants
 {
@@ -294,7 +294,8 @@ internal static class Constants
             // Real-time query registration. The real-time service is v2 only,
             // so these are the v2 filter names. No date or paging filters
             // apply — a registered query matches news as it is published.
-            // news_type is set by WebsocketRegisterAsync, not by the caller.
+            // news_type is not accepted from the caller: WebsocketRegisterAsync
+            // adds it after validation (so it also works with rawQuery).
             ["websocket_register"] = new HashSet<string>
             {
                 "q", "q_in_title", "q_in_meta", "country", "exclude_country", "category",
@@ -302,7 +303,6 @@ internal static class Constants
                 "exclude_source_url", "source_priority", "timezone", "content", "image",
                 "video", "remove_duplicate", "tag", "sentiment", "sentiment_score",
                 "region", "organization", "creator", "datatype", "exclude_field",
-                "news_type",
             },
             ["websocket_fetch"]  = new HashSet<string>(),
             ["websocket_delete"] = new HashSet<string> { "registration_id" },

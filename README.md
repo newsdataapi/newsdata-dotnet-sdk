@@ -30,7 +30,7 @@ dotnet add package Newsdata.Api
 
 Or `csproj`:
 ```xml
-<PackageReference Include="Newsdata.Api" Version="0.2.1" />
+<PackageReference Include="Newsdata.Api" Version="0.3.0" />
 ```
 
 ## Quickstart
@@ -96,7 +96,7 @@ var resp = await client.NewsV2Async(Params.Of()
 
 The v2 envelope spells its total and cursor `total_results` / `next_page`
 where v1 spells them `totalResults` / `nextPage`. `NewsdataResponse` reads
-either, so `TotalResults`, `NextPage`, `ScrollAllAsync` and `PaginateAsync`
+either, so `TotalResults`, `NextPage`, `ScrollAllAsync` and `Paginate`
 behave the same whichever version answered. Pass `Endpoint.NewsV2` and
 friends to the pagination helpers.
 
@@ -133,7 +133,8 @@ foreach (var a in resp.GetArticlesV2())
 | `ImageUrl`, `VideoUrl` | `Media.ImageUrl`, `Media.VideoUrl` |
 | `Sentiment`, `SentimentStats` | `Ai.Sentiment.Label`, `Ai.Sentiment.Score` |
 | `AiTag`, `AiRegion`, `AiOrg` | `Ai.Tag`, `Ai.Region`, `Ai.Organization` |
-| — | `Ai.Summary`, `FetchedAt`, `Duplicate`, `Coin`, `MarketId` |
+| `AiSummary` | `Ai.Summary` |
+| `FetchedAt`, `Duplicate`, `Coin`, `MarketId` | `FetchedAt`, `Duplicate`, `Coin`, `MarketId` |
 
 A group the API did not send (`Source`, `Media`, `Ai`) is `null`, as is a list
 field it did not send. `Ai.Region` entries are comma-separated paths from the
@@ -146,6 +147,13 @@ field holds the single notice, and a withheld sentiment carries it in `Label` �
 and `ArticleV2.IsPlanNotice(value)` tells it apart from real data.
 
 ### v1
+
+v1 articles decode with `resp.GetArticles()`. On plans without the AI add-ons,
+`ai_tag`, `ai_region` and `ai_org` arrive as the API's notice string: the list
+then holds that single notice (`ArticleV2.IsPlanNotice(value)` recognises it).
+A field the API does not send is `null`. If the results cannot be decoded at
+all, `GetArticles()` and `GetArticlesV2()` throw a `NewsdataException` whose
+inner exception is the `JsonException`.
 
 | Method | Endpoint | Notes |
 |--------|----------|-------|
@@ -196,22 +204,30 @@ await client.LatestAsync(Params.Of()
 ```
 
 `rawQuery` is mutually exclusive with every other parameter and is parsed
-and validated against the endpoint's allowed keys before the request leaves.
+and validated against the endpoint's allowed keys before the request leaves
+(for the v1 count endpoints it must also carry `from_date` and `to_date`).
+It works with `ScrollAllAsync`, `Paginate` and `WebsocketRegisterAsync` too:
+parameters are validated once, and the page cursor (or `news_type`) is added
+afterwards.
 
 ## Client-side validation
 
 A `NewsdataValidationException` is thrown — before any HTTP request — when:
 
 - a parameter is not accepted by that endpoint;
-- mutually-exclusive parameters are set together — `q`/`qInTitle`/`qInMeta`,
-  `country`/`excludecountry`, `category`/`excludecategory`,
-  `language`/`excludelanguage`, `domain`/`domainurl`/`excludedomain`;
+- mutually-exclusive parameters are set together — version 1:
+  `q`/`qInTitle`/`qInMeta`, `country`/`excludecountry`,
+  `category`/`excludecategory`, `language`/`excludelanguage`,
+  `domain`/`domainurl`/`excludedomain`/`excludedomainurl`; version 2:
+  `q`/`q_in_title`/`q_in_meta`, `country`/`exclude_country`,
+  `category`/`exclude_category`, `language`/`exclude_language`,
+  `source_url`/`exclude_source_url`;
 - `size` is outside 1–50;
 - `sentiment_score` is set without `sentiment`;
 - a count endpoint is missing `from_date` or `to_date`.
 
-Booleans for `full_content`, `image`, `video`, and `removeduplicate` are
-coerced to `"1"`/`"0"`.
+Booleans for `full_content`, `image`, `video`, `removeduplicate`, and the
+version 2 `content` and `remove_duplicate` are coerced to `"1"`/`"0"`.
 
 ## Real-time news (WebSocket)
 
@@ -263,12 +279,19 @@ rejection — bad API key or unknown
 `registration_id`, exhausted API credits, or too many simultaneous devices — throws
 `NewsdataWebSocketAuthException` and is **not** retried.
 
-The server always accepts the handshake and then closes with code **1008** when
-the connection is refused, carrying one of three reasons: `invalid credentials
-or registration not found`, `api limit reached`, or `device limit reached` (more
-than 5 devices on one `registration_id`). Every other close code — including
-`1013` (`send timeout`, meaning the client read too slowly) — is transient and
-reconnects.
+When it refuses a connection, the server accepts the handshake, sends one error
+response — `{"status":"error","results":{"message":"…","code":"…"}}` — and
+closes. The stream never yields that response: it becomes the exception, whose
+`Message` is the server's explanation, `ErrorCode` its code and `ResponseBody`
+the raw response. Close code **1008** is permanent; its reason is the bare
+code: `Unauthorized` or `InvalidRequest` (bad key or unknown
+`registration_id`), `ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
+up), `DeviceLimitExceeded` (more than 5 devices on one `registration_id`).
+Every other close code — `1011` (server error) and `1013` (the client read too
+slowly) included — is transient and reconnects; with `Reconnect = false` it
+throws `NewsdataWebSocketException` carrying the server's message. A failed
+handshake reports its HTTP status (`handshake failed (HTTP 503)`) or the
+underlying network error.
 
 **Each delivered article consumes 1 API credit per connected device.**
 
@@ -279,7 +302,7 @@ try
 {
     await foreach (var response in ws.StreamAsync(registrationId)) { /* ... */ }
 }
-catch (NewsdataWebSocketAuthException e) { Console.Error.WriteLine($"rejected: {e.Message}"); }
+catch (NewsdataWebSocketAuthException e) { Console.Error.WriteLine($"rejected ({e.ErrorCode}): {e.Message}"); }
 catch (NewsdataWebSocketException e)     { Console.Error.WriteLine($"stream error: {e.Message}"); }
 ```
 
@@ -293,9 +316,15 @@ using var ws = new NewsDataApiWebSocket(client, new NewsDataApiWebSocketOptions
     ReconnectDelay    = TimeSpan.FromSeconds(1),          // first delay; doubles each retry
     ReconnectDelayMax = TimeSpan.FromSeconds(30),         // cap on the delay
     HandshakeTimeout  = TimeSpan.FromSeconds(10),         // Zero disables
+    ReceiveTimeout    = null,                             // opt-in; see below
     Headers           = new Dictionary<string, string> { ["X-Trace"] = "abc" },
 });
 ```
+
+`ReceiveTimeout` (off by default) treats a connection on which nothing arrives
+for that long as dead and reconnects it. News can be minutes apart, and .NET 8
+cannot ping the server to tell a quiet connection from a dead one, so set it
+longer than the quietest stretch you expect.
 
 ## Error handling
 
@@ -355,10 +384,13 @@ using var client = new NewsDataApiClient(new NewsDataApiClientOptions
 0.3.0 it included the version (`https://newsdata.io/api/1/`), so drop the
 trailing `1/` if you override it.
 
-Retries cover network errors, HTTP 429, and 5xx. 429 honours the
-`Retry-After` header (integer seconds or HTTP-date); otherwise backoff is
-exponential. Auth (401/403) and other 4xx errors are never retried. The
-API key is redacted from any URL passed to the logger.
+Retries cover network errors, HTTP 429, and 5xx. A 429 waits for its
+`Retry-After` (integer seconds or HTTP-date) plus one second; without the
+header, backoff is exponential. When `Retry-After` is longer than
+`RetryBackoffMax`, the call throws `NewsdataRateLimitException` at once with
+`RetryAfter` set, leaving the wait to you. A `RetryBackoff` of zero means no
+wait. Auth (401/403) and other 4xx errors are never retried. The API key is
+redacted from any URL passed to the logger.
 
 A 429 that waiting cannot fix is never retried.
 `NewsdataApiLimitExceededException` means the account's whole credit pool is

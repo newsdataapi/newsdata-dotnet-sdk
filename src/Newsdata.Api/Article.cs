@@ -10,6 +10,15 @@ namespace Newsdata.Api;
 ///
 /// <para>Record type — immutable; access fields via property syntax.
 /// JSON keys use the API's snake_case; property names are PascalCase.</para>
+///
+/// <para>On plans without the AI add-ons the API sends a plain notice string
+/// in place of <c>ai_tag</c>, <c>ai_region</c> and <c>ai_org</c>; the list
+/// then holds that one notice (<see cref="ArticleV2.IsPlanNotice"/>
+/// recognises it). A field the API does not send is <c>null</c>.</para>
+///
+/// <para>The crypto endpoint fills <c>Coin</c>; the market endpoint fills
+/// <c>Symbol</c> and <c>MarketId</c>. The last four parameters are optional,
+/// so code written before they were added still compiles.</para>
 /// </summary>
 public sealed record Article(
     [property: JsonPropertyName("article_id")]    string ArticleId,
@@ -17,8 +26,8 @@ public sealed record Article(
     [property: JsonPropertyName("link")]          string? Link,
     [property: JsonPropertyName("description")]   string? Description,
     [property: JsonPropertyName("content")]       string? Content,
-    [property: JsonPropertyName("keywords")]      IReadOnlyList<string>? Keywords,
-    [property: JsonPropertyName("creator")]       IReadOnlyList<string>? Creator,
+    [property: JsonPropertyName("keywords"), JsonConverter(typeof(StringListConverter))]      IReadOnlyList<string>? Keywords,
+    [property: JsonPropertyName("creator"), JsonConverter(typeof(StringListConverter))]       IReadOnlyList<string>? Creator,
     [property: JsonPropertyName("video_url")]     string? VideoUrl,
     [property: JsonPropertyName("image_url")]     string? ImageUrl,
     [property: JsonPropertyName("pubDate")]       string? PubDate,
@@ -29,13 +38,17 @@ public sealed record Article(
     [property: JsonPropertyName("source_icon")]   string? SourceIcon,
     [property: JsonPropertyName("source_name")]   string? SourceName,
     [property: JsonPropertyName("language")]      string? Language,
-    [property: JsonPropertyName("country")]       IReadOnlyList<string>? Country,
-    [property: JsonPropertyName("category")]      IReadOnlyList<string>? Category,
-    [property: JsonPropertyName("ai_tag")]        IReadOnlyList<string>? AiTag,
-    [property: JsonPropertyName("ai_region")]     IReadOnlyList<string>? AiRegion,
-    [property: JsonPropertyName("ai_org")]        IReadOnlyList<string>? AiOrg,
+    [property: JsonPropertyName("country"), JsonConverter(typeof(StringListConverter))]       IReadOnlyList<string>? Country,
+    [property: JsonPropertyName("category"), JsonConverter(typeof(StringListConverter))]      IReadOnlyList<string>? Category,
+    [property: JsonPropertyName("ai_tag"), JsonConverter(typeof(StringListConverter))]        IReadOnlyList<string>? AiTag,
+    [property: JsonPropertyName("ai_region"), JsonConverter(typeof(StringListConverter))]     IReadOnlyList<string>? AiRegion,
+    [property: JsonPropertyName("ai_org"), JsonConverter(typeof(StringListConverter))]        IReadOnlyList<string>? AiOrg,
     [property: JsonPropertyName("sentiment")]     string? Sentiment,
     [property: JsonPropertyName("sentiment_stats")] System.Text.Json.JsonElement? SentimentStats,
     [property: JsonPropertyName("datatype")]      string? DataType,
-    [property: JsonPropertyName("symbol")]        IReadOnlyList<string>? Symbol,
-    [property: JsonPropertyName("market_id")]     IReadOnlyList<string>? MarketId);
+    [property: JsonPropertyName("symbol"), JsonConverter(typeof(StringListConverter))]        IReadOnlyList<string>? Symbol,
+    [property: JsonPropertyName("market_id"), JsonConverter(typeof(StringListConverter))]     IReadOnlyList<string>? MarketId,
+    [property: JsonPropertyName("fetched_at")]    string? FetchedAt = null,
+    [property: JsonPropertyName("ai_summary")]    string? AiSummary = null,
+    [property: JsonPropertyName("duplicate")]     bool? Duplicate = null,
+    [property: JsonPropertyName("coin"), JsonConverter(typeof(StringListConverter))]          IReadOnlyList<string>? Coin = null);

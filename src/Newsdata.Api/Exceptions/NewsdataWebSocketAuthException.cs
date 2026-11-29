@@ -10,4 +10,8 @@ public sealed class NewsdataWebSocketAuthException : NewsdataWebSocketException
 {
     public NewsdataWebSocketAuthException(string message, Exception? cause = null)
         : base(message, cause) { }
+
+    public NewsdataWebSocketAuthException(
+        string message, Exception? cause, string? responseBody, string? errorCode)
+        : base(message, cause, responseBody, errorCode) { }
 }

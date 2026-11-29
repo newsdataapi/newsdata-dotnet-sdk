@@ -114,6 +114,27 @@ public class ValidatorTests
     }
 
     [Fact]
+    public void Count_rawQuery_must_carry_both_dates()
+    {
+        var noTo = Assert.Throws<NewsdataValidationException>(
+            () => Validator.ValidateAndEncode("count", P(("rawQuery", "q=x&from_date=2024-01-01"))));
+        Assert.Equal("to_date", noTo.Param);
+        var noFrom = Assert.Throws<NewsdataValidationException>(
+            () => Validator.ValidateAndEncode("crypto_count", P(("rawQuery", "coin=btc"))));
+        Assert.Equal("from_date", noFrom.Param);
+    }
+
+    [Fact]
+    public void Count_rawQuery_with_both_dates_accepted()
+    {
+        var out_ = Validator.ValidateAndEncode("market_count",
+            P(("rawQuery", "q=x&from_date=2024-01-01&to_date=2024-01-02")));
+        Assert.Equal("x", out_["q"]);
+        Assert.Equal("2024-01-01", out_["from_date"]);
+        Assert.Equal("2024-01-02", out_["to_date"]);
+    }
+
+    [Fact]
     public void RawQuery_is_parsed_and_validated()
     {
         var out_ = Validator.ValidateAndEncode("latest", P(("rawQuery", "q=foo&country=us")));

@@ -6,8 +6,8 @@ using Newsdata.Api.Exceptions;
 namespace Newsdata.Api;
 
 /// <summary>
-/// Client-side parameter validation and normalization, mirroring the
-/// Python/PHP/Node/Go/Dart/Java clients:
+/// Client-side parameter validation and normalization, before a request is
+/// sent:
 ///
 /// <list type="bullet">
 ///   <item>keys are lowercased (the API is case-insensitive);</item>
@@ -49,20 +49,12 @@ internal static class Validator
             }
             if (rawQueryValue is not string s)
                 throw new NewsdataValidationException("rawQuery must be a string", "rawQuery");
-            return ParseRawQuery(s, allowed);
+            var values = ParseRawQuery(s, allowed);
+            RequireDateRange(endpoint, values);
+            return values;
         }
 
-        // Count endpoints require an explicit date range.
-        if (Constants.RequiresDateRange.Contains(endpoint))
-        {
-            foreach (var required in new[] { "from_date", "to_date" })
-            {
-                if (!lowered.TryGetValue(required, out var v) || (v is string str && str.Length == 0))
-                    throw new NewsdataValidationException(
-                        $"{required} is required for the {endpoint} endpoint",
-                        required);
-            }
-        }
+        RequireDateRange(endpoint, lowered);
 
         // Mutually-exclusive groups.
         foreach (var group in Constants.MutexGroups)
@@ -91,6 +83,22 @@ internal static class Validator
             output[name] = Coerce(name, value);
         }
         return output;
+    }
+
+    /// <summary>
+    /// Count endpoints require an explicit date range, whether the dates are
+    /// passed as parameters or inside rawQuery.
+    /// </summary>
+    private static void RequireDateRange<T>(string endpoint, IReadOnlyDictionary<string, T> values)
+    {
+        if (!Constants.RequiresDateRange.Contains(endpoint)) return;
+        foreach (var required in new[] { "from_date", "to_date" })
+        {
+            if (!values.TryGetValue(required, out var v) || (v is string str && str.Length == 0))
+                throw new NewsdataValidationException(
+                    $"{required} is required for the {endpoint} endpoint",
+                    required);
+        }
     }
 
     private static string Coerce(string name, object value)

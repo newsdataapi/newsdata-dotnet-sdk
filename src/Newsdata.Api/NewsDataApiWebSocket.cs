@@ -35,7 +35,8 @@ namespace Newsdata.Api;
 /// are reconnected automatically with a capped exponential backoff; set
 /// <see cref="NewsDataApiWebSocketOptions.Reconnect"/> to <c>false</c> to stop
 /// on the first disconnect. A permanent rejection always throws
-/// <see cref="NewsdataWebSocketAuthException"/> and is never retried.</para>
+/// <see cref="NewsdataWebSocketAuthException"/> and is never retried; its
+/// message is the server's explanation.</para>
 ///
 /// <para>Break out of the <c>await foreach</c>, cancel the token, or dispose
 /// the instance to stop; the connection is closed either way.</para>
@@ -93,6 +94,11 @@ public sealed class NewsDataApiWebSocket : IDisposable
     /// Connect and yield each response for <paramref name="registrationId"/>
     /// as it arrives. Responses carry <c>status</c>, <c>total_results</c> and
     /// <c>results</c>, and their articles use the v2 layout.
+    ///
+    /// <para>The error response the server sends with a refusal is never
+    /// yielded: it becomes the thrown exception's message,
+    /// <see cref="NewsdataWebSocketException.ErrorCode"/> and
+    /// <see cref="NewsdataWebSocketException.ResponseBody"/>.</para>
     /// </summary>
     public async IAsyncEnumerable<NewsdataResponse> StreamAsync(
         string registrationId,
@@ -114,7 +120,12 @@ public sealed class NewsDataApiWebSocket : IDisposable
             var session = await ConnectAsync(uri, logUrl, token).ConfigureAwait(false);
             if (session is not null)
             {
-                delay = _options.ReconnectDelay; // reset after a successful connect
+                // Reset after a successful connect, unless the server refuses it.
+                var refusedDelay = delay;
+                delay = _options.ReconnectDelay;
+                // The error response the server sends right before it closes a
+                // refused connection. Never yielded: raised with that close.
+                Refusal? refusal = null;
                 using var socket = session;
 
                 while (true)
@@ -122,7 +133,7 @@ public sealed class NewsDataApiWebSocket : IDisposable
                     ReadResult read;
                     try
                     {
-                        read = await ReceiveAsync(socket, token).ConfigureAwait(false);
+                        read = await ReceiveAsync(socket, _options.ReceiveTimeout, token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested)
                     {
@@ -130,8 +141,15 @@ public sealed class NewsDataApiWebSocket : IDisposable
                     }
                     catch (Exception ex)
                     {
-                        HandleFailure(ex, logUrl, socket.CloseStatus, socket.CloseStatusDescription);
-                        break; // transient with reconnect on — fall through to backoff
+                        if (socket.CloseStatus is { } status && (int)status == Constants.WsPolicyViolation)
+                            throw AuthError(refusal, socket.CloseStatusDescription, ex);
+                        if (!_options.Reconnect)
+                        {
+                            throw StreamError(refusal,
+                                ex is ReceiveTimeoutException ? ex.Message : $"connection error: {Describe(ex)}", ex);
+                        }
+                        _client.LogFromWebSocket("warn", $"connection to {logUrl} failed ({Describe(ex)})");
+                        break; // transient: back off and reconnect
                     }
 
                     if (read.Closed)
@@ -139,10 +157,7 @@ public sealed class NewsDataApiWebSocket : IDisposable
                         if (read.CloseStatus is not null
                             && (int)read.CloseStatus == Constants.WsPolicyViolation)
                         {
-                            throw new NewsdataWebSocketAuthException(
-                                string.IsNullOrEmpty(read.CloseDescription)
-                                    ? "connection rejected"
-                                    : read.CloseDescription!);
+                            throw AuthError(refusal, read.CloseDescription, null);
                         }
                         if (read.CloseStatus == WebSocketCloseStatus.NormalClosure)
                         {
@@ -150,18 +165,30 @@ public sealed class NewsDataApiWebSocket : IDisposable
                             break; // normal close, reconnect enabled
                         }
                         if (!_options.Reconnect)
-                            throw new NewsdataWebSocketException("connection closed");
+                            throw StreamError(refusal, "connection closed", null);
+                        _client.LogFromWebSocket("warn",
+                            $"connection to {logUrl} closed ({(int?)read.CloseStatus}): {refusal?.Message ?? read.CloseDescription}");
                         break;
                     }
 
                     var parsed = Parse(read.Payload!);
-                    if (parsed is not null) yield return parsed;
+                    if (parsed is null) continue; // skip malformed frames
+                    if (parsed.Status == "error")
+                    {
+                        // Sent right before the server closes the connection:
+                        // raise it with that close, and keep backing off.
+                        refusal = new Refusal(read.Payload!, parsed.Results);
+                        delay = refusedDelay;
+                        continue;
+                    }
+                    yield return parsed;
                 }
             }
 
             if (token.IsCancellationRequested) yield break;
             if (!_options.Reconnect) yield break;
 
+            _client.LogFromWebSocket("warn", $"reconnecting to {logUrl} in {(long)delay.TotalMilliseconds}ms");
             try
             {
                 await Task.Delay(delay, token).ConfigureAwait(false);
@@ -182,6 +209,8 @@ public sealed class NewsDataApiWebSocket : IDisposable
     private async Task<ClientWebSocket?> ConnectAsync(Uri uri, string logUrl, CancellationToken ct)
     {
         var socket = new ClientWebSocket();
+        // Keep the handshake response, so a failed upgrade reports its HTTP status.
+        socket.Options.CollectHttpResponseDetails = true;
         foreach (var (name, value) in _options.Headers)
             socket.Options.SetRequestHeader(name, value);
 
@@ -197,102 +226,122 @@ public sealed class NewsDataApiWebSocket : IDisposable
         }
         catch (Exception ex)
         {
+            var status = (int)socket.HttpStatusCode; // 0 when no HTTP response arrived
             socket.Dispose();
             if (ct.IsCancellationRequested) return null;
-            HandleFailure(ex, logUrl, null, null);
+            var cause = handshakeCts.IsCancellationRequested
+                ? $"handshake timed out after {_options.HandshakeTimeout.TotalSeconds:0.###}s"
+                : Describe(ex);
+            HandleHandshakeFailure(ex, status, cause, logUrl);
             return null;
         }
     }
 
     /// <summary>
-    /// Classify a connection failure.
-    /// <para>The server always accepts the handshake and then closes with code
-    /// 1008 on a permanent failure — <c>invalid credentials or registration not
-    /// found</c>, <c>api limit reached</c>, or <c>device limit reached</c>.
-    /// Those always throw. Every other close code, including 1013
-    /// (<c>send timeout</c> — this client read too slowly), is transient: it
-    /// throws only when reconnect is disabled, otherwise it is logged so the
-    /// caller backs off and retries. The handshake-status check is defensive,
-    /// for proxies in front of the documented server.</para>
+    /// Classify a failed handshake. The server itself always accepts the
+    /// handshake and refuses afterwards (see <see cref="AuthError"/>); a 401 /
+    /// 403 here comes from a proxy in front of it and is treated as permanent.
+    /// Anything else is transient: it throws only when reconnect is disabled,
+    /// otherwise it is logged so the caller backs off and retries.
     /// </summary>
-    private void HandleFailure(
-        Exception ex, string logUrl, WebSocketCloseStatus? closeStatus, string? closeDescription)
+    private void HandleHandshakeFailure(Exception ex, int status, string cause, string logUrl)
     {
-        if (closeStatus is not null && (int)closeStatus == Constants.WsPolicyViolation)
+        if (status is 401 or 403)
+            throw new NewsdataWebSocketAuthException("connection rejected", ex);
+        if (!_options.Reconnect)
         {
-            throw new NewsdataWebSocketAuthException(
-                string.IsNullOrEmpty(closeDescription) ? "connection rejected" : closeDescription!, ex);
+            throw new NewsdataWebSocketException(
+                status != 0 ? $"handshake failed (HTTP {status})" : $"connection error: {cause}", ex);
         }
-
-        if (ex is WebSocketException wse)
-        {
-            // .NET surfaces the rejected handshake status on the exception when
-            // the server answered with one.
-            var status = HandshakeStatusOf(wse);
-            if (status is 401 or 403)
-                throw new NewsdataWebSocketAuthException("connection rejected", ex);
-
-            if (!_options.Reconnect)
-            {
-                throw new NewsdataWebSocketException(
-                    status is not null
-                        ? $"handshake failed (HTTP {status})"
-                        : "connection closed",
-                    ex);
-            }
-        }
-        else if (!_options.Reconnect)
-        {
-            throw new NewsdataWebSocketException($"connection error: {ex.Message}", ex);
-        }
-
-        _client.LogFromWebSocket("warn", $"connection to {logUrl} failed ({ex.Message}); reconnecting");
+        _client.LogFromWebSocket("warn", $"connection to {logUrl} failed ({cause}); reconnecting");
     }
 
     /// <summary>
-    /// Recover the HTTP status from a failed handshake. .NET exposes it on
-    /// <see cref="WebSocketException"/> only from .NET 7; older runtimes leave
-    /// it in the message, so both are checked.
+    /// The error for a permanent rejection. On a refusal the server accepts the
+    /// handshake, sends one error response
+    /// (<c>{"status":"error","results":{"message":...,"code":...}}</c>) and
+    /// closes with 1008: a bad API key or unknown registration_id
+    /// (<c>Unauthorized</c>, <c>InvalidRequest</c>), exhausted credits
+    /// (<c>ApiLimitExceeded</c>, <c>ApiKeyLimitExceeded</c>), or too many devices
+    /// on one registration_id (<c>DeviceLimitExceeded</c>); the close reason is
+    /// that bare code. Every other close code — 1011 (server error), 1013 (the
+    /// client read too slowly) — is transient.
     /// </summary>
-    private static int? HandshakeStatusOf(WebSocketException ex)
+    private static NewsdataWebSocketAuthException AuthError(Refusal? refusal, string? closeReason, Exception? cause)
     {
-        var prop = ex.GetType().GetProperty("HttpStatusCode");
-        if (prop?.GetValue(ex) is System.Net.HttpStatusCode code && (int)code != 0)
-            return (int)code;
+        var reason = string.IsNullOrEmpty(closeReason) ? null : closeReason;
+        return new NewsdataWebSocketAuthException(
+            refusal?.Message ?? reason ?? "connection rejected",
+            cause,
+            refusal?.Raw,
+            refusal?.Code ?? reason);
+    }
 
-        foreach (var candidate in new[] { 401, 403 })
+    /// <summary>A transient stream error, carrying the server's error response if any.</summary>
+    private static NewsdataWebSocketException StreamError(Refusal? refusal, string fallback, Exception? cause)
+        => new(refusal?.Message ?? fallback, cause, refusal?.Raw, refusal?.Code);
+
+    /// <summary>An exception's message with its inner messages, API key redacted.</summary>
+    private static string Describe(Exception ex)
+    {
+        var text = ex.Message;
+        for (var inner = ex.InnerException; inner is not null; inner = inner.InnerException)
         {
-            if (ex.Message.Contains($"'{candidate}'", StringComparison.Ordinal)
-                || ex.Message.Contains($" {candidate} ", StringComparison.Ordinal))
-            {
-                return candidate;
-            }
+            if (!string.IsNullOrEmpty(inner.Message) && !text.Contains(inner.Message, StringComparison.Ordinal))
+                text += ": " + inner.Message;
         }
-        return null;
+        return NewsDataApiClient.RedactApiKey(text);
     }
 
     private readonly record struct ReadResult(
         bool Closed, string? Payload, WebSocketCloseStatus? CloseStatus, string? CloseDescription);
 
-    /// <summary>Read one complete message, reassembling continuation frames.</summary>
-    private static async Task<ReadResult> ReceiveAsync(ClientWebSocket socket, CancellationToken ct)
+    /// <summary>Nothing arrived within <see cref="NewsDataApiWebSocketOptions.ReceiveTimeout"/>.</summary>
+    private sealed class ReceiveTimeoutException : Exception
     {
+        public ReceiveTimeoutException(TimeSpan timeout)
+            : base($"connection lost: nothing received for {timeout.TotalSeconds:0.###}s") { }
+    }
+
+    /// <summary>
+    /// Read one complete message, reassembling continuation frames. The bytes
+    /// are decoded once, at the end: a multi-byte UTF-8 character can straddle
+    /// two reads.
+    /// </summary>
+    private static async Task<ReadResult> ReceiveAsync(
+        ClientWebSocket socket, TimeSpan? receiveTimeout, CancellationToken ct)
+    {
+        using var timeoutCts = receiveTimeout is { } limit && limit > TimeSpan.Zero
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+            : null;
+        timeoutCts?.CancelAfter(receiveTimeout!.Value);
+        var token = timeoutCts?.Token ?? ct;
+
         var buffer = new byte[8192];
-        var builder = new StringBuilder();
-
-        while (true)
+        using var message = new MemoryStream();
+        try
         {
-            var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), ct)
-                .ConfigureAwait(false);
-
-            if (result.MessageType == WebSocketMessageType.Close)
+            while (true)
             {
-                return new ReadResult(true, null, result.CloseStatus, result.CloseStatusDescription);
-            }
+                var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token)
+                    .ConfigureAwait(false);
 
-            builder.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
-            if (result.EndOfMessage)
-                return new ReadResult(false, builder.ToString(), null, null);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    return new ReadResult(true, null, result.CloseStatus, result.CloseStatusDescription);
+                }
+
+                message.Write(buffer, 0, result.Count);
+                if (result.EndOfMessage)
+                {
+                    var text = Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
+                    return new ReadResult(false, text, null, null);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (timeoutCts is not null && !ct.IsCancellationRequested)
+        {
+            throw new ReceiveTimeoutException(receiveTimeout!.Value);
         }
     }
 
@@ -319,6 +368,32 @@ public sealed class NewsDataApiWebSocket : IDisposable
         {
             return null; // skip malformed frames
         }
+    }
+
+    /// <summary>The server's error response, kept until the close that follows it.</summary>
+    private sealed class Refusal
+    {
+        public string Raw { get; }
+        public string? Message { get; }
+        public string? Code { get; }
+
+        public Refusal(string raw, JsonElement results)
+        {
+            Raw = raw;
+            if (results.ValueKind == JsonValueKind.String)
+            {
+                Message = NonEmpty(results.GetString());
+            }
+            else if (results.ValueKind == JsonValueKind.Object)
+            {
+                Message = results.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                    ? NonEmpty(m.GetString()) : null;
+                Code = results.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String
+                    ? NonEmpty(c.GetString()) : null;
+            }
+        }
+
+        private static string? NonEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
     }
 
     /// <summary>Close the active connection, ending any in-flight stream.</summary>
@@ -351,6 +426,15 @@ public sealed class NewsDataApiWebSocketOptions
 
     /// <summary>Bound on the opening handshake. Zero disables the timeout.</summary>
     public TimeSpan HandshakeTimeout { get; set; } = Constants.WsHandshakeTimeout;
+
+    /// <summary>
+    /// When set, a connection on which nothing arrives for this long counts as
+    /// dead and is reconnected (or, with <see cref="Reconnect"/> off, throws).
+    /// Off (<c>null</c>) by default: news can be minutes apart, and on .NET 8
+    /// the client cannot ping the server to tell a quiet connection from a
+    /// dead one, so pick a value longer than the quietest stretch you expect.
+    /// </summary>
+    public TimeSpan? ReceiveTimeout { get; set; }
 
     /// <summary>Extra HTTP headers for the opening handshake.</summary>
     public IDictionary<string, string> Headers { get; set; } = new Dictionary<string, string>();

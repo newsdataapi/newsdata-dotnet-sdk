@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using Newsdata.Api;
 using Newsdata.Api.Exceptions;
 using Xunit;
@@ -399,5 +402,273 @@ public class NewsDataApiWebSocketTests
 
         Assert.IsType<NewsdataRateLimitException>(err);
         Assert.Single(handler.Requests);
+    }
+
+    // ---- refusals: the server's error frame ----------------------------------
+    // On a refusal the server accepts the handshake, sends ONE error frame and
+    // closes. The frame is never yielded; it is raised with the close.
+
+    private static string ErrorFrame(string code, string message)
+        => $"{{\"status\":\"error\",\"results\":{{\"message\":\"{message}\",\"code\":\"{code}\"}}}}";
+
+    [Fact(Timeout = 20000)]
+    public async Task A_refused_stream_raises_the_server_message_and_yields_nothing()
+    {
+        const string message = "Your API key is invalid or the registration was not found.";
+        using var server = new MockWebSocketServer(101, async (session, n) =>
+        {
+            await session.SendTextAsync(ErrorFrame("Unauthorized", message));
+            await session.SendCloseAsync(1008, "Unauthorized");
+            await session.HoldAsync(200);
+        });
+        using var client = PlainClient();
+        // Reconnect stays on: a permanent rejection must not be retried.
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url));
+
+        var yielded = new List<NewsdataResponse>();
+        var err = await Assert.ThrowsAsync<NewsdataWebSocketAuthException>(async () =>
+        {
+            await foreach (var response in ws.StreamAsync("reg-1")) yielded.Add(response);
+        });
+
+        Assert.Equal(message, err.Message);
+        Assert.Equal("Unauthorized", err.ErrorCode);
+        Assert.Contains("\"Unauthorized\"", err.ResponseBody ?? "");
+        Assert.Empty(yielded);
+        Assert.Equal(1, server.ConnectionCount);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task An_error_frame_then_close_1011_with_reconnect_off_raises_a_stream_error()
+    {
+        using var server = new MockWebSocketServer(101, async (session, n) =>
+        {
+            await session.SendTextAsync(ErrorFrame("ServerError", "Something went wrong on our side."));
+            await session.SendCloseAsync(1011, "ServerError");
+            await session.HoldAsync(200);
+        });
+        using var client = PlainClient();
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url, o => o.Reconnect = false));
+
+        var yielded = new List<NewsdataResponse>();
+        var err = await Assert.ThrowsAsync<NewsdataWebSocketException>(async () =>
+        {
+            await foreach (var response in ws.StreamAsync("reg-1")) yielded.Add(response);
+        });
+
+        Assert.IsNotType<NewsdataWebSocketAuthException>(err);
+        Assert.Equal("Something went wrong on our side.", err.Message);
+        Assert.Equal("ServerError", err.ErrorCode);
+        Assert.Empty(yielded);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task An_error_frame_then_a_normal_close_ends_quietly_with_reconnect_off()
+    {
+        // A clean close is not an error, even after an error frame.
+        using var server = new MockWebSocketServer(101, async (session, n) =>
+        {
+            await session.SendTextAsync(ErrorFrame("ServerError", "closing"));
+            await session.SendCloseAsync(1000, "");
+            await session.HoldAsync(200);
+        });
+        using var client = PlainClient();
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url, o => o.Reconnect = false));
+
+        var yielded = new List<NewsdataResponse>();
+        await foreach (var response in ws.StreamAsync("reg-1")) yielded.Add(response);
+
+        Assert.Empty(yielded);
+    }
+
+    // ---- reconnect delay ------------------------------------------------------
+
+    [Fact(Timeout = 30000)]
+    public async Task The_reconnect_delay_resets_on_connect_but_grows_while_the_server_refuses()
+    {
+        var delays = new List<long>();
+        var reconnecting = new Regex(@"reconnecting .* in (\d+)ms");
+        using var client = new NewsDataApiClient(new NewsDataApiClientOptions
+        {
+            ApiKey = "key",
+            Logger = (level, message) =>
+            {
+                var m = reconnecting.Match(message);
+                if (m.Success) lock (delays) delays.Add(long.Parse(m.Groups[1].Value));
+            },
+        });
+        using var server = new MockWebSocketServer(101, async (session, n) =>
+        {
+            if (n <= 3) // accept, refuse, close 1011
+            {
+                await session.SendTextAsync(ErrorFrame("ServerError", "temporarily unavailable"));
+                await session.SendCloseAsync(1011, "ServerError");
+            }
+            else if (n == 4) // a healthy connection that drops
+            {
+                await session.SendCloseAsync(1011, "restart");
+            }
+            else
+            {
+                await session.SendTextAsync(ArticleFrame("a1", "finally"));
+            }
+            await session.HoldAsync(300);
+        });
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url, o =>
+        {
+            o.ReconnectDelay = TimeSpan.FromMilliseconds(20);
+            o.ReconnectDelayMax = TimeSpan.FromSeconds(5);
+        }));
+
+        await foreach (var response in ws.StreamAsync("reg-1"))
+        {
+            if (response.Status == "success") break;
+        }
+
+        // 20, 40, 80: refused connections keep backing off. 20: a connection
+        // the server did not refuse resets the delay.
+        Assert.Equal(new long[] { 20, 40, 80, 20 }, delays);
+    }
+
+    // ---- UTF-8 across read-buffer boundaries ---------------------------------
+
+    [Fact(Timeout = 20000)]
+    public async Task Non_English_text_in_frames_larger_than_the_read_buffer_is_not_corrupted()
+    {
+        // About 45 KB of mostly 3-byte UTF-8 characters: the 8 KiB read
+        // boundaries fall inside characters.
+        var title = string.Concat(Enumerable.Repeat("हिन्दी समाचार ", 1200));
+        using var server = new MockWebSocketServer(101, async (session, n) =>
+        {
+            await session.SendTextAsync(ArticleFrame("a1", title));
+            await session.HoldAsync(300);
+        });
+        using var client = PlainClient();
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url, o => o.Reconnect = false));
+
+        string? got = null;
+        await foreach (var response in ws.StreamAsync("reg-1"))
+        {
+            got = response.Results[0].GetProperty("title").GetString();
+            break;
+        }
+
+        Assert.NotNull(got);
+        Assert.DoesNotContain('�', got!);
+        Assert.Equal(title, got);
+    }
+
+    // ---- handshake failures ----------------------------------------------------
+
+    [Fact(Timeout = 20000)]
+    public async Task A_failed_handshake_reports_the_underlying_error_without_the_key()
+    {
+        int port;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop(); // nothing listens there now
+
+        using var client = new NewsDataApiClient(new NewsDataApiClientOptions { ApiKey = "SECRET-KEY-123" });
+        using var ws = new NewsDataApiWebSocket(client,
+            Options($"ws://127.0.0.1:{port}/ws/event", o => o.Reconnect = false));
+
+        var err = await Assert.ThrowsAsync<NewsdataWebSocketException>(async () =>
+        {
+            await foreach (var _ in ws.StreamAsync("reg-1")) { }
+        });
+
+        Assert.StartsWith("connection error: ", err.Message);
+        Assert.DoesNotContain("SECRET-KEY-123", err.Message);
+    }
+
+    [Fact(Timeout = 20000)]
+    public async Task The_handshake_status_is_read_from_the_response_not_from_the_message()
+    {
+        using var server = new MockWebSocketServer(503, (session, n) => Task.CompletedTask);
+        using var client = PlainClient();
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url, o => o.Reconnect = false));
+
+        var err = await Assert.ThrowsAsync<NewsdataWebSocketException>(async () =>
+        {
+            await foreach (var _ in ws.StreamAsync("reg-1")) { }
+        });
+
+        Assert.IsNotType<NewsdataWebSocketAuthException>(err);
+        Assert.Equal("handshake failed (HTTP 503)", err.Message);
+    }
+
+    // ---- receive timeout (opt-in) --------------------------------------------
+
+    [Fact(Timeout = 30000)]
+    public async Task With_a_receive_timeout_a_silent_connection_counts_as_dead()
+    {
+        using var server = new MockWebSocketServer(101, async (session, n) => await session.HoldAsync(10_000));
+        using var client = PlainClient();
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url, o =>
+        {
+            o.Reconnect = false;
+            o.ReceiveTimeout = TimeSpan.FromMilliseconds(300);
+        }));
+
+        var watch = Stopwatch.StartNew();
+        var err = await Assert.ThrowsAsync<NewsdataWebSocketException>(async () =>
+        {
+            await foreach (var _ in ws.StreamAsync("reg-1")) { }
+        });
+
+        Assert.IsNotType<NewsdataWebSocketAuthException>(err);
+        Assert.True(watch.ElapsedMilliseconds < 3000, $"took {watch.ElapsedMilliseconds} ms");
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Without_a_receive_timeout_a_quiet_connection_keeps_streaming()
+    {
+        using var server = new MockWebSocketServer(101, async (session, n) =>
+        {
+            await session.HoldAsync(1500);
+            await session.SendTextAsync(ArticleFrame("a1", "late news"));
+            await session.HoldAsync(300);
+        });
+        using var client = PlainClient();
+        using var ws = new NewsDataApiWebSocket(client, Options(server.Url, o => o.Reconnect = false));
+
+        string? got = null;
+        await foreach (var response in ws.StreamAsync("reg-1"))
+        {
+            got = response.GetArticles()[0].Title;
+            break;
+        }
+
+        Assert.Equal("late news", got);
+        Assert.Equal(1, server.ConnectionCount);
+    }
+
+    // ---- registration: rawQuery and news_type --------------------------------
+
+    [Fact]
+    public async Task Register_with_rawQuery_sends_its_parameters_plus_news_type()
+    {
+        var handler = new MockHandler(_ => Resp(HttpStatusCode.OK,
+            "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}"));
+        using var client = ClientWith(handler);
+
+        await client.WebsocketRegisterAsync(Params.Of().With("rawQuery", "q=bitcoin&language=en"));
+
+        var query = handler.Requests.Single().RequestUri!.Query;
+        Assert.Contains("q=bitcoin", query);
+        Assert.Contains("language=en", query);
+        Assert.Contains("news_type=news", query);
+    }
+
+    [Fact]
+    public async Task Register_rejects_a_caller_supplied_news_type()
+    {
+        var handler = new MockHandler(_ => Resp(HttpStatusCode.OK, "{\"status\":\"success\",\"results\":{}}"));
+        using var client = ClientWith(handler);
+
+        await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterAsync(Params.Of().With("q", "x").With("news_type", "market")));
+        Assert.Empty(handler.Requests);
     }
 }

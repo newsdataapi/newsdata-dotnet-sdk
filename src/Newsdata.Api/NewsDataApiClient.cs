@@ -158,11 +158,11 @@ public sealed class NewsDataApiClient : IDisposable
     public Task<NewsdataResponse> WebsocketRegisterAsync(
         IDictionary<string, object?>? p = null, CancellationToken ct = default)
     {
-        var withType = new Dictionary<string, object?>(p ?? Params.Of())
-        {
-            ["news_type"] = Constants.WsNewsType,
-        };
-        return RequestAsync(Endpoint.WebsocketRegister, withType, ct);
+        // news_type names the feed; it is added after validation, so a
+        // rawQuery (which must be the only caller parameter) works too.
+        var encoded = Validator.ValidateAndEncode(Endpoint.WebsocketRegister, p ?? Params.Of());
+        encoded["news_type"] = Constants.WsNewsType;
+        return SendAsync(Endpoint.WebsocketRegister, encoded, ct);
     }
 
     /// <summary>
@@ -212,8 +212,9 @@ public sealed class NewsDataApiClient : IDisposable
         if (endpoint is Endpoint.Sources or Endpoint.SourcesV2)
             throw new NewsdataValidationException("ScrollAllAsync is not supported for the sources endpoint");
 
-        var req = new Params();
-        foreach (var kv in p) req[kv.Key] = kv.Value;
+        // Validated once: later pages only add the cursor (a rawQuery must stay
+        // the only caller parameter, so it cannot be validated again with it).
+        var req = Validator.ValidateAndEncode(endpoint, p);
 
         var merged = new List<JsonElement>();
         NewsdataResponse? last = null;
@@ -221,7 +222,7 @@ public sealed class NewsDataApiClient : IDisposable
 
         while (true)
         {
-            var resp = await RequestAsync(endpoint, req, ct).ConfigureAwait(false);
+            var resp = await SendAsync(endpoint, req, ct).ConfigureAwait(false);
             last = resp;
             if (resp.TotalResults != 0) total = resp.TotalResults;
 
@@ -267,12 +268,12 @@ public sealed class NewsDataApiClient : IDisposable
         if (endpoint is Endpoint.Sources or Endpoint.SourcesV2)
             throw new NewsdataValidationException("Paginate is not supported for the sources endpoint");
 
-        var req = new Params();
-        foreach (var kv in p) req[kv.Key] = kv.Value;
+        // Validated once; later pages only add the cursor.
+        var req = Validator.ValidateAndEncode(endpoint, p);
 
         while (true)
         {
-            var resp = await RequestAsync(endpoint, req, ct).ConfigureAwait(false);
+            var resp = await SendAsync(endpoint, req, ct).ConfigureAwait(false);
             yield return resp;
 
             // Count endpoints return an object on the final page.
@@ -285,10 +286,13 @@ public sealed class NewsDataApiClient : IDisposable
 
     // ---- internals -----------------------------------------------------
 
-    private async Task<NewsdataResponse> RequestAsync(string endpoint, IDictionary<string, object?> rawParams, CancellationToken ct)
+    private Task<NewsdataResponse> RequestAsync(string endpoint, IDictionary<string, object?> rawParams, CancellationToken ct)
+        => SendAsync(endpoint, Validator.ValidateAndEncode(endpoint, rawParams), ct);
+
+    /// <summary>Send already-validated, encoded parameters, with retries.</summary>
+    private async Task<NewsdataResponse> SendAsync(string endpoint, IDictionary<string, string> validated, CancellationToken ct)
     {
-        var encoded = Validator.ValidateAndEncode(endpoint, rawParams);
-        encoded["apikey"] = _options.ApiKey;
+        var encoded = new Dictionary<string, string>(validated) { ["apikey"] = _options.ApiKey };
 
         var path = Constants.EndpointPaths[endpoint];
         var url = _options.BaseUrl + path + "?" + BuildQueryString(encoded);
@@ -383,10 +387,17 @@ public sealed class NewsDataApiClient : IDisposable
                         var quotaError = QuotaExhaustedError(doc);
                         if (quotaError is not null)
                             throw quotaError(message, 429, body, retryAfter);
-                        if (attempt >= _options.MaxRetries)
+                        // A Retry-After longer than RetryBackoffMax is left to the caller.
+                        var waitTooLong = retryAfter * 1000.0 > _options.RetryBackoffMax.TotalMilliseconds;
+                        if (attempt >= _options.MaxRetries || waitTooLong)
                             throw new NewsdataRateLimitException(message, 429, body, retryAfter);
-                        var wait = retryAfter > 0 ? TimeSpan.FromSeconds(retryAfter) : Backoff(attempt);
-                        Log("warn", $"429 rate limit; sleeping {wait.TotalMilliseconds}ms");
+                        // Retry-After is in whole seconds: one second more keeps the
+                        // retry from arriving just before the limit resets. Without a
+                        // usable header, the exponential backoff applies.
+                        var wait = response.Headers.RetryAfter is not null
+                            ? TimeSpan.FromSeconds(retryAfter + 1)
+                            : Backoff(attempt);
+                        Log("warn", $"429 rate limit (attempt {attempt}/{_options.MaxRetries}); sleeping {wait.TotalMilliseconds}ms");
                         await DelayAsync(wait, ct).ConfigureAwait(false);
                         continue;
                     }
@@ -415,9 +426,8 @@ public sealed class NewsDataApiClient : IDisposable
     private TimeSpan Backoff(int attempt)
     {
         var ms = _options.RetryBackoff.TotalMilliseconds * Math.Pow(2, attempt - 1);
-        var cappedMs = ms > _options.RetryBackoffMax.TotalMilliseconds || ms <= 0
-            ? _options.RetryBackoffMax.TotalMilliseconds
-            : ms;
+        // A zero (or negative) RetryBackoff means no wait.
+        var cappedMs = Math.Min(Math.Max(ms, 0), _options.RetryBackoffMax.TotalMilliseconds);
         return TimeSpan.FromMilliseconds(cappedMs);
     }
 
@@ -533,7 +543,10 @@ public sealed class NewsDataApiClientOptions
     /// <summary>Your Newsdata.io API key (required).</summary>
     public string ApiKey { get; set; } = "";
 
-    /// <summary>API base URL. Default: <c>https://newsdata.io/api/1/</c>.</summary>
+    /// <summary>
+    /// API root, without a version segment. Default: <c>https://newsdata.io/api/</c>;
+    /// the endpoint paths add <c>1/…</c> or <c>2/…</c>.
+    /// </summary>
     public string BaseUrl { get; set; } = Constants.BaseUrl;
 
     /// <summary>Per-request timeout. Default: 30 seconds.</summary>
