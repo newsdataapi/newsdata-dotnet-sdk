@@ -98,6 +98,112 @@ public class ValidatorTests
     }
 
     [Fact]
+    public void Boolean_flag_takes_bool_not_double_or_list()
+    {
+        var out_ = Validator.ValidateAndEncode("news_v2", P(("remove_duplicate", true)));
+        Assert.Equal("1", out_["remove_duplicate"]);
+        foreach (var v in new object[] { 1.0, new[] { "1" } })
+        {
+            var ex = Assert.Throws<NewsdataValidationException>(
+                () => Validator.ValidateAndEncode("news_v2", P(("remove_duplicate", v))));
+            Assert.Equal("remove_duplicate", ex.Param);
+        }
+    }
+
+    [Fact]
+    public void Size_takes_int_not_double_bool_or_list()
+    {
+        var out_ = Validator.ValidateAndEncode("news_v2", P(("size", 10)));
+        Assert.Equal("10", out_["size"]);
+        foreach (var v in new object[] { 10.0, true, new[] { "10" } })
+        {
+            var ex = Assert.Throws<NewsdataValidationException>(
+                () => Validator.ValidateAndEncode("news_v2", P(("size", v))));
+            Assert.Equal("size", ex.Param);
+        }
+    }
+
+    [Fact]
+    public void SentimentScore_takes_double_not_bool_or_list()
+    {
+        var out_ = Validator.ValidateAndEncode("news_v2",
+            P(("sentiment", "positive"), ("sentiment_score", 0.5)));
+        Assert.Equal("0.5", out_["sentiment_score"]);
+        foreach (var v in new object[] { true, new[] { "0.5" } })
+        {
+            var ex = Assert.Throws<NewsdataValidationException>(
+                () => Validator.ValidateAndEncode("news_v2",
+                    P(("sentiment", "positive"), ("sentiment_score", v))));
+            Assert.Equal("sentiment_score", ex.Param);
+        }
+    }
+
+    [Fact]
+    public void Size_outside_int_range_gets_the_bounds_error()
+    {
+        var values = new object[] { 3_000_000_000L, long.MinValue, "3000000000", "99999999999999999999" };
+        foreach (var v in values)
+        {
+            var ex = Assert.Throws<NewsdataValidationException>(
+                () => Validator.ValidateAndEncode("news_v2", P(("size", v))));
+            Assert.Equal("size", ex.Param);
+            Assert.Equal($"size must be between 1 and 50 (got {v})", ex.Message);
+        }
+    }
+
+    [Fact]
+    public void SentimentScore_string_is_sent_without_blanks()
+    {
+        var accepted = new[]
+        {
+            (" 0.5 ", "0.5"), ("\t.5", ".5"), ("-1", "-1"), ("5e-1", "5e-1"),
+            ("0.5\0", "0.5"), ("0.5 \0", "0.5"),
+        };
+        foreach (var (v, sent) in accepted)
+        {
+            var out_ = Validator.ValidateAndEncode("news_v2",
+                P(("sentiment", "positive"), ("sentiment_score", v)));
+            Assert.Equal(sent, out_["sentiment_score"]);
+        }
+        foreach (var v in new[] { "", "  ", "0x1p0", "1.5f", "1,5" })
+        {
+            var ex = Assert.Throws<NewsdataValidationException>(
+                () => Validator.ValidateAndEncode("news_v2",
+                    P(("sentiment", "positive"), ("sentiment_score", v))));
+            Assert.Equal("sentiment_score", ex.Param);
+        }
+    }
+
+    [Fact]
+    public void SentimentScore_rejects_non_finite_values()
+    {
+        foreach (var v in new object[]
+                 {
+                     double.NaN, double.PositiveInfinity, double.NegativeInfinity,
+                     float.NaN, float.PositiveInfinity,
+                     "NaN", "Infinity", "-Infinity", "1e999",
+                 })
+        {
+            var ex = Assert.Throws<NewsdataValidationException>(
+                () => Validator.ValidateAndEncode("news_v2",
+                    P(("sentiment", "positive"), ("sentiment_score", v))));
+            Assert.Equal("sentiment_score", ex.Param);
+        }
+    }
+
+    [Fact]
+    public void String_param_takes_string_or_list_without_nulls()
+    {
+        var out_ = Validator.ValidateAndEncode("news_v2",
+            P(("q", "bitcoin"), ("country", new List<string> { "us", "gb" })));
+        Assert.Equal("bitcoin", out_["q"]);
+        Assert.Equal("us,gb", out_["country"]);
+        var ex = Assert.Throws<NewsdataValidationException>(
+            () => Validator.ValidateAndEncode("news_v2", P(("country", new[] { "us", null }))));
+        Assert.Equal("country", ex.Param);
+    }
+
+    [Fact]
     public void Count_requires_date_range()
     {
         Assert.Throws<NewsdataValidationException>(

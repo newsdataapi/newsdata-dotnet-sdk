@@ -10,7 +10,7 @@ using Newsdata.Api.Exceptions;
 namespace Newsdata.Api;
 
 /// <summary>
-/// Synchronous-style async HTTP client for the Newsdata.io REST API.
+/// Async HTTP client for the Newsdata.io REST API.
 ///
 /// <para>Construct with an API key (and optional <see cref="NewsDataApiClientOptions"/>).
 /// All endpoint methods are async, take an optional <see cref="CancellationToken"/>,
@@ -67,7 +67,7 @@ public sealed class NewsDataApiClient : IDisposable
 
     // ---- v1 endpoint methods -------------------------------------------
 
-    /// <summary>Real-time news. GET /1/latest.</summary>
+    /// <summary>Latest news. GET /1/latest.</summary>
     public Task<NewsdataResponse> LatestAsync(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.Latest, p ?? Params.Of(), ct);
 
@@ -87,15 +87,24 @@ public sealed class NewsDataApiClient : IDisposable
     public Task<NewsdataResponse> MarketAsync(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.Market, p ?? Params.Of(), ct);
 
-    /// <summary>Aggregate counts. Requires <c>from_date</c> and <c>to_date</c>. GET /1/count.</summary>
+    /// <summary>
+    /// Article counts: one total, or one per time interval when
+    /// <c>interval</c> is set. Requires <c>from_date</c> and <c>to_date</c>. GET /1/count.
+    /// </summary>
     public Task<NewsdataResponse> CountAsync(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.Count, p ?? Params.Of(), ct);
 
-    /// <summary>Aggregate crypto counts. Requires dates. GET /1/crypto/count.</summary>
+    /// <summary>
+    /// Crypto article counts: one total, or one per time interval when
+    /// <c>interval</c> is set. Requires dates. GET /1/crypto/count.
+    /// </summary>
     public Task<NewsdataResponse> CryptoCountAsync(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.CryptoCount, p ?? Params.Of(), ct);
 
-    /// <summary>Aggregate market counts. Requires dates. GET /1/market/count.</summary>
+    /// <summary>
+    /// Market article counts: one total, or one per time interval when
+    /// <c>interval</c> is set. Requires dates. GET /1/market/count.
+    /// </summary>
     public Task<NewsdataResponse> MarketCountAsync(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.MarketCount, p ?? Params.Of(), ct);
 
@@ -127,15 +136,15 @@ public sealed class NewsDataApiClient : IDisposable
     public Task<NewsdataResponse> SourcesV2Async(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.SourcesV2, p ?? Params.Of(), ct);
 
-    /// <summary>Aggregate news counts. GET /2/count/news.</summary>
+    /// <summary>News article counts per time interval. GET /2/count/news.</summary>
     public Task<NewsdataResponse> CountNewsV2Async(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.CountNewsV2, p ?? Params.Of(), ct);
 
-    /// <summary>Aggregate market counts. GET /2/count/market.</summary>
+    /// <summary>Market article counts per time interval. GET /2/count/market.</summary>
     public Task<NewsdataResponse> CountMarketV2Async(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.CountMarketV2, p ?? Params.Of(), ct);
 
-    /// <summary>Aggregate crypto counts. GET /2/count/crypto.</summary>
+    /// <summary>Crypto article counts per time interval. GET /2/count/crypto.</summary>
     public Task<NewsdataResponse> CountCryptoV2Async(IDictionary<string, object?>? p = null, CancellationToken ct = default)
         => RequestAsync(Endpoint.CountCryptoV2, p ?? Params.Of(), ct);
 
@@ -199,9 +208,12 @@ public sealed class NewsDataApiClient : IDisposable
     // ---- pagination ----------------------------------------------------
 
     /// <summary>
-    /// Follow <c>nextPage</c> cursors and return one merged response, capped
-    /// at <paramref name="maxResults"/> articles (0 = no cap, follow to
-    /// exhaustion).
+    /// Follow the <c>next_page</c> cursors (v1: <c>nextPage</c>) and return one
+    /// merged response, capped at <paramref name="maxResults"/> results
+    /// (0 = no cap, follow to exhaustion; a negative value throws a
+    /// <see cref="NewsdataValidationException"/> before any request). A count
+    /// endpoint's per-interval counts are results too, so the cap applies to
+    /// them as well.
     /// </summary>
     public async Task<NewsdataResponse> ScrollAllAsync(
         string endpoint,
@@ -209,8 +221,12 @@ public sealed class NewsDataApiClient : IDisposable
         int maxResults = 0,
         CancellationToken ct = default)
     {
-        if (endpoint is Endpoint.Sources or Endpoint.SourcesV2)
-            throw new NewsdataValidationException("ScrollAllAsync is not supported for the sources endpoint");
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (!Constants.PageableEndpoints.Contains(endpoint))
+            throw new NewsdataValidationException($"ScrollAllAsync is not supported for the {endpoint} endpoint");
+        if (maxResults < 0)
+            throw new NewsdataValidationException(
+                $"maxResults must be 0 (no cap) or positive (got {maxResults})", "maxResults");
 
         // Validated once: later pages only add the cursor (a rawQuery must stay
         // the only caller parameter, so it cannot be validated again with it).
@@ -265,8 +281,9 @@ public sealed class NewsDataApiClient : IDisposable
         IDictionary<string, object?> p,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
-        if (endpoint is Endpoint.Sources or Endpoint.SourcesV2)
-            throw new NewsdataValidationException("Paginate is not supported for the sources endpoint");
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (!Constants.PageableEndpoints.Contains(endpoint))
+            throw new NewsdataValidationException($"Paginate is not supported for the {endpoint} endpoint");
 
         // Validated once; later pages only add the cursor.
         var req = Validator.ValidateAndEncode(endpoint, p);
@@ -276,7 +293,8 @@ public sealed class NewsDataApiClient : IDisposable
             var resp = await SendAsync(endpoint, req, ct).ConfigureAwait(false);
             yield return resp;
 
-            // Count endpoints return an object on the final page.
+            // A v1 count called without an interval answers with one object;
+            // stop after it.
             if (resp.Results.ValueKind == JsonValueKind.Object) yield break;
             if (string.IsNullOrEmpty(resp.NextPage)) yield break;
             req["page"] = resp.NextPage;
@@ -470,13 +488,11 @@ public sealed class NewsDataApiClient : IDisposable
     }
 
     /// <summary>
-    /// Whether a 429 body carries an error code meaning the account is out of
-    /// API credits, as opposed to a transient rate limit.
-    /// </summary>
-    /// <summary>
-    /// The exception to throw for a 429 whose body says the API credits are
-    /// exhausted, or <c>null</c> when the 429 is a transient rate limit worth
-    /// retrying.
+    /// The factory for the exception to throw when a 429 body's
+    /// <c>results.code</c> is one of <see cref="Constants.QuotaExhaustedCodes"/>
+    /// (the API credits are exhausted, or every real-time registration slot is
+    /// in use), or <c>null</c> for any other 429 (a transient rate limit, which
+    /// may be retried).
     /// </summary>
     private static Func<string, int, string?, int, NewsdataRateLimitException>? QuotaExhaustedError(
         JsonDocument? doc)
@@ -545,7 +561,7 @@ public sealed class NewsDataApiClientOptions
 
     /// <summary>
     /// API root, without a version segment. Default: <c>https://newsdata.io/api/</c>;
-    /// the endpoint paths add <c>1/…</c> or <c>2/…</c>.
+    /// the endpoint paths add <c>2/…</c> (or <c>1/…</c> for the v1 methods).
     /// </summary>
     public string BaseUrl { get; set; } = Constants.BaseUrl;
 

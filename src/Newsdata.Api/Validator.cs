@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using Newsdata.Api.Exceptions;
 
@@ -14,7 +15,7 @@ namespace Newsdata.Api;
 ///   <item>null values are dropped;</item>
 ///   <item>enumerables are comma-joined; booleans become "1"/"0";</item>
 ///   <item><c>size</c> must be an integer within bounds;</item>
-///   <item><c>sentiment_score</c> must be numeric and requires <c>sentiment</c>;</item>
+///   <item><c>sentiment_score</c> must be a finite number and requires <c>sentiment</c>;</item>
 ///   <item>mutually-exclusive groups are rejected;</item>
 ///   <item>unknown parameters for the endpoint are rejected;</item>
 ///   <item><c>rawQuery</c>, when present, must be the only parameter and is
@@ -86,8 +87,8 @@ internal static class Validator
     }
 
     /// <summary>
-    /// Count endpoints require an explicit date range, whether the dates are
-    /// passed as parameters or inside rawQuery.
+    /// The v1 count endpoints require an explicit date range, whether the
+    /// dates are passed as parameters or inside rawQuery.
     /// </summary>
     private static void RequireDateRange<T>(string endpoint, IReadOnlyDictionary<string, T> values)
     {
@@ -126,10 +127,12 @@ internal static class Validator
 
     private static string CoerceInt(string name, object value)
     {
-        int n;
+        // BigInteger, so a long or a numeric string of any length reaches the
+        // size bounds check.
+        BigInteger n;
         if (value is int i) n = i;
-        else if (value is long l) n = checked((int)l);
-        else if (value is string s && int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        else if (value is long l) n = l;
+        else if (value is string s && BigInteger.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
             n = parsed;
         else
             throw new NewsdataValidationException($"{name} must be an integer", name);
@@ -145,15 +148,23 @@ internal static class Validator
     {
         switch (value)
         {
-            case double d: return d.ToString("R", CultureInfo.InvariantCulture);
-            case float f: return f.ToString("R", CultureInfo.InvariantCulture);
+            case double d when double.IsFinite(d): return d.ToString("R", CultureInfo.InvariantCulture);
+            case float f when float.IsFinite(f): return f.ToString("R", CultureInfo.InvariantCulture);
             case decimal dec: return dec.ToString(CultureInfo.InvariantCulture);
             case int i: return i.ToString(CultureInfo.InvariantCulture);
             case long l: return l.ToString(CultureInfo.InvariantCulture);
-            case string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out _):
-                return s;
+            case string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed):
+                // Sent without the surrounding blanks (and trailing NULs) the
+                // parse allows.
+                if (double.IsFinite(parsed)) return s.Trim().TrimEnd('\0').TrimEnd();
+                break;
+            case double or float:
+                break;
+            default:
+                throw new NewsdataValidationException($"{name} must be a number", name);
         }
-        throw new NewsdataValidationException($"{name} must be a number", name);
+        // NaN, an infinity, or a string that parses to one of them.
+        throw new NewsdataValidationException($"{name} must be a finite number", name);
     }
 
     private static string CoerceString(string name, object value)

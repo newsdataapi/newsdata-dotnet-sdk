@@ -1,12 +1,15 @@
 namespace Newsdata.Api;
 
 /// <summary>
-/// Endpoint identifiers used by <see cref="NewsDataApiClient"/> pagination
-/// helpers.
+/// Endpoint identifiers for the <see cref="NewsDataApiClient"/> pagination
+/// helpers. Only the news and count identifiers page:
+/// <see cref="NewsDataApiClient.ScrollAllAsync"/> and
+/// <see cref="NewsDataApiClient.Paginate"/> reject the sources and real-time
+/// query identifiers before sending a request.
 /// </summary>
 public static class Endpoint
 {
-    /// <summary><c>/1/latest</c> — real-time news.</summary>
+    /// <summary><c>/1/latest</c> — latest news.</summary>
     public const string Latest = "latest";
 
     /// <summary><c>/1/archive</c> — historical news.</summary>
@@ -21,13 +24,25 @@ public static class Endpoint
     /// <summary><c>/1/market</c> — market / financial news.</summary>
     public const string Market = "market";
 
-    /// <summary><c>/1/count</c> — aggregate counts (requires <c>from_date</c>/<c>to_date</c>).</summary>
+    /// <summary>
+    /// <c>/1/count</c> — article counts: one total, or one per time
+    /// interval when <c>interval</c> is set (requires
+    /// <c>from_date</c>/<c>to_date</c>).
+    /// </summary>
     public const string Count = "count";
 
-    /// <summary><c>/1/crypto/count</c> — aggregate crypto counts.</summary>
+    /// <summary>
+    /// <c>/1/crypto/count</c> — crypto article counts: one total, or one per time
+    /// interval when <c>interval</c> is set (requires
+    /// <c>from_date</c>/<c>to_date</c>).
+    /// </summary>
     public const string CryptoCount = "crypto_count";
 
-    /// <summary><c>/1/market/count</c> — aggregate market counts.</summary>
+    /// <summary>
+    /// <c>/1/market/count</c> — market article counts: one total, or one per time
+    /// interval when <c>interval</c> is set (requires
+    /// <c>from_date</c>/<c>to_date</c>).
+    /// </summary>
     public const string MarketCount = "market_count";
 
 
@@ -43,13 +58,13 @@ public static class Endpoint
     /// <summary><c>/2/sources</c> — available news sources (single page).</summary>
     public const string SourcesV2 = "sources_v2";
 
-    /// <summary><c>/2/count/news</c> — aggregate news counts.</summary>
+    /// <summary><c>/2/count/news</c> — news article counts per time interval.</summary>
     public const string CountNewsV2 = "count_news_v2";
 
-    /// <summary><c>/2/count/market</c> — aggregate market counts.</summary>
+    /// <summary><c>/2/count/market</c> — market article counts per time interval.</summary>
     public const string CountMarketV2 = "count_market_v2";
 
-    /// <summary><c>/2/count/crypto</c> — aggregate crypto counts.</summary>
+    /// <summary><c>/2/count/crypto</c> — crypto article counts per time interval.</summary>
     public const string CountCryptoV2 = "count_crypto_v2";
 
     /// <summary><c>/2/websocket/register</c> — register a real-time query.</summary>

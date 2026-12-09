@@ -15,10 +15,10 @@
     <!-- NuGet package metadata -->
     <PropertyGroup>
         <PackageId>Newsdata.Api</PackageId>
-        <Version>0.4.0</Version>
+        <Version>0.5.0</Version>
         <Authors>NewsData.io</Authors>
         <Company>NewsData.io</Company>
-        <Description>Official .NET client (SDK) for the Newsdata.io News API: typed methods for real-time, historical, crypto and market news with validation, retries and typed exceptions.</Description>
+        <Description>Official .NET client (SDK) for the Newsdata.io News API v2 (news, market, crypto, sources, counts and the real-time WebSocket stream) and the v1 endpoints, with client-side validation, retries and typed exceptions.</Description>
         <Copyright>Copyright (c) 2026 NewsData.io</Copyright>
         <PackageTags>newsdata;newsdata-io;news-api;news;sdk;api-client;rest-api;crypto-news;financial-news;market-news</PackageTags>
         <PackageLicenseExpression>MIT</PackageLicenseExpression>

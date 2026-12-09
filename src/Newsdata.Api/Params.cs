@@ -10,7 +10,7 @@ namespace Newsdata.Api;
 /// </summary>
 /// <example>
 /// <code>
-/// var resp = await client.LatestAsync(Params.Of()
+/// var resp = await client.NewsV2Async(Params.Of()
 ///     .With("q", "bitcoin")
 ///     .With("country", new[] { "us", "gb" })
 ///     .With("language", new[] { "en" }));

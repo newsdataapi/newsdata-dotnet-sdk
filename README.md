@@ -14,10 +14,11 @@
 </div>
 
 Official .NET client (SDK) for the [Newsdata.io](https://newsdata.io) News
-API. Async methods for every endpoint (`latest`, `archive`, `sources`,
-`crypto`, `market`, `count`, `crypto/count`, `market/count`) with
-client-side parameter validation, retries with exponential backoff,
-`IAsyncEnumerable`-based pagination, and a typed exception hierarchy.
+API. Async methods for every API v2 endpoint (`news`, `market`, `crypto`,
+`sources`, `count/news`, `count/market`, `count/crypto`) and the real-time
+WebSocket service, plus the v1 endpoints, with client-side parameter
+validation, retries with exponential backoff, `IAsyncEnumerable`-based
+pagination, and a typed exception hierarchy.
 
 Built on .NET 8's `HttpClient` and `System.Text.Json` — **zero runtime
 dependencies**. Thread-safe.
@@ -30,7 +31,7 @@ dotnet add package Newsdata.Api
 
 Or `csproj`:
 ```xml
-<PackageReference Include="Newsdata.Api" Version="0.4.0" />
+<PackageReference Include="Newsdata.Api" Version="0.5.0" />
 ```
 
 ## Quickstart
@@ -42,14 +43,14 @@ using Newsdata.Api.Exceptions;
 using var client = new NewsDataApiClient(
     Environment.GetEnvironmentVariable("NEWSDATA_API_KEY")!);
 
-var resp = await client.LatestAsync(Params.Of()
+var resp = await client.NewsV2Async(Params.Of()
     .With("q", "bitcoin")
     .With("country", new[] { "us", "gb" })
     .With("language", new[] { "en" }));
 
-foreach (var article in resp.GetArticles())
+foreach (var article in resp.GetArticlesV2())
 {
-    Console.WriteLine($"{article.Title} — {article.Link}");
+    Console.WriteLine($"{article.Title} — {article.Url}");
 }
 ```
 
@@ -57,6 +58,16 @@ foreach (var article in resp.GetArticles())
 
 The API has two versions. v2 is the current one; the v1 methods keep working
 unchanged.
+
+`params` is `IDictionary<string, object?>` — pass a `Params` instance for
+fluent construction. The value type depends on the parameter: the boolean
+flags take `bool` (see "Booleans" under Client-side validation), `size`
+takes `int`, `sentiment_score` takes a finite `double`, and every other
+parameter takes `string` or `IEnumerable<string>` (sent comma-joined). A
+`null` value leaves the parameter out. Parameter names are case-insensitive —
+`q_in_title` and `Q_IN_TITLE` are equivalent.
+
+Every method accepts an optional `CancellationToken` as the last argument.
 
 ### v2
 
@@ -66,9 +77,9 @@ unchanged.
 | `client.MarketV2Async(params)` | `/2/market` | Market / financial news |
 | `client.CryptoV2Async(params)` | `/2/crypto` | Cryptocurrency news |
 | `client.SourcesV2Async(params)` | `/2/sources` | Available sources (single page) |
-| `client.CountNewsV2Async(params)` | `/2/count/news` | Aggregate news counts |
-| `client.CountMarketV2Async(params)` | `/2/count/market` | Aggregate market counts |
-| `client.CountCryptoV2Async(params)` | `/2/count/crypto` | Aggregate crypto counts |
+| `client.CountNewsV2Async(params)` | `/2/count/news` | News article counts per time interval |
+| `client.CountMarketV2Async(params)` | `/2/count/market` | Market article counts per time interval |
+| `client.CountCryptoV2Async(params)` | `/2/count/crypto` | Crypto article counts per time interval |
 | `client.WebsocketRegisterAsync(params)` | `/2/websocket/register` | Register a real-time query |
 | `client.WebsocketFetchAsync()` | `/2/websocket/fetch` | List registered queries |
 | `client.WebsocketDeleteAsync(id)` | `/2/websocket/delete` | Delete a registered query |
@@ -95,10 +106,11 @@ var resp = await client.NewsV2Async(Params.Of()
 ```
 
 The v2 envelope spells its total and cursor `total_results` / `next_page`
-where v1 spells them `totalResults` / `nextPage`. `NewsdataResponse` reads
-either, so `TotalResults`, `NextPage`, `ScrollAllAsync` and `Paginate`
-behave the same whichever version answered. Pass `Endpoint.NewsV2` and
-friends to the pagination helpers.
+where v1 spells them `totalResults` / `nextPage`. The client reads either
+spelling into `NewsdataResponse`, so `TotalResults`, `NextPage`,
+`ScrollAllAsync` and `Paginate` behave the same whichever version answered.
+(Deserializing a v2 body into `NewsdataResponse` yourself reads only the v1
+spellings.) Pass `Endpoint.NewsV2` and friends to the pagination helpers.
 
 There is no `/2/archive` — `NewsV2Async` covers historical news through
 `from_date` / `to_date`.
@@ -144,51 +156,44 @@ them on commas.
 A field your plan does not include arrives as the API's notice string in place
 of the data (`"ONLY AVAILABLE IN PAID PLANS"`). Decoding tolerates it — a list
 field holds the single notice, and a withheld sentiment carries it in `Label` —
-and `ArticleV2.IsPlanNotice(value)` tells it apart from real data.
+and `ArticleV2.IsPlanNotice(value)` tells it apart from real data. If the
+results cannot be decoded at all, `GetArticlesV2()` (and the v1
+`GetArticles()`) throws a `NewsdataException` whose inner exception is the
+`JsonException`.
 
 ### v1
 
-v1 articles decode with `resp.GetArticles()`. On plans without the AI add-ons,
-`ai_tag`, `ai_region` and `ai_org` arrive as the API's notice string: the list
-then holds that single notice (`ArticleV2.IsPlanNotice(value)` recognises it).
-A field the API does not send is `null`. If the results cannot be decoded at
-all, `GetArticles()` and `GetArticlesV2()` throw a `NewsdataException` whose
-inner exception is the `JsonException`.
+The v1 methods are called the same way, with the v1 parameter names, and their
+articles decode with `resp.GetArticles()` into `Article`, e.g.
+`await client.LatestAsync(Params.Of().With("q", "bitcoin"))`.
 
 | Method | Endpoint | Notes |
 |--------|----------|-------|
-| `client.LatestAsync(params)` | `/1/latest` | Real-time news |
+| `client.LatestAsync(params)` | `/1/latest` | Latest news |
 | `client.ArchiveAsync(params)` | `/1/archive` | Historical news |
 | `client.SourcesAsync(params)` | `/1/sources` | Available sources (single page) |
 | `client.CryptoAsync(params)` | `/1/crypto` | Cryptocurrency news |
 | `client.MarketAsync(params)` | `/1/market` | Market / financial news |
-| `client.CountAsync(params)` | `/1/count` | Aggregate counts (requires `from_date`, `to_date`) |
-| `client.CryptoCountAsync(params)` | `/1/crypto/count` | Aggregate crypto counts |
-| `client.MarketCountAsync(params)` | `/1/market/count` | Aggregate market counts |
+| `client.CountAsync(params)` | `/1/count` | Article counts: one total, or one per time interval when `interval` is set (requires `from_date`, `to_date`) |
+| `client.CryptoCountAsync(params)` | `/1/crypto/count` | Crypto article counts: one total, or one per time interval when `interval` is set (requires `from_date`, `to_date`) |
+| `client.MarketCountAsync(params)` | `/1/market/count` | Market article counts: one total, or one per time interval when `interval` is set (requires `from_date`, `to_date`) |
 
 The real-time service is v2 only — there are no v1 WebSocket methods.
-
-`params` is `IDictionary<string, object?>` — pass a `Params` instance for
-fluent construction. Values may be `string`, `int`, `double`, `bool`, or
-`IEnumerable<string>` (sent comma-joined). Parameter names are
-case-insensitive — `qInTitle` and `qintitle` are equivalent.
-
-Every method accepts an optional `CancellationToken` as the last argument.
 
 ## Pagination
 
 ```csharp
-// 1) ScrollAllAsync: follow nextPage cursors and return one merged response.
+// 1) ScrollAllAsync: follow next_page cursors and return one merged response.
 var all = await client.ScrollAllAsync(
-    Endpoint.Latest,
+    Endpoint.NewsV2,
     Params.Of().With("q", "news"),
-    maxResults: 200);   // 0 = no cap
+    maxResults: 200);   // 0 = no cap; a negative value throws
 
 // 2) Paginate: idiomatic IAsyncEnumerable.
 await foreach (var page in client.Paginate(
-    Endpoint.Latest, Params.Of().With("q", "news")))
+    Endpoint.NewsV2, Params.Of().With("q", "news")))
 {
-    foreach (var article in page.GetArticles())
+    foreach (var article in page.GetArticlesV2())
         Process(article);
 }
 ```
@@ -196,10 +201,17 @@ await foreach (var page in client.Paginate(
 Use `break` (or a cancelled `CancellationToken`) to stop the `await foreach`
 early.
 
+Only the news and count endpoints page. Any other identifier
+(`Endpoint.Sources`, `Endpoint.SourcesV2`, `Endpoint.WebsocketRegister`,
+`Endpoint.WebsocketFetch`, `Endpoint.WebsocketDelete`) makes both helpers
+throw a `NewsdataValidationException` before any request, e.g.
+`ScrollAllAsync is not supported for the sources_v2 endpoint`; `Paginate`
+throws it when the `await foreach` starts.
+
 ## Raw query
 
 ```csharp
-await client.LatestAsync(Params.Of()
+await client.NewsV2Async(Params.Of()
     .With("rawQuery", "q=bitcoin&country=us&language=en"));
 ```
 
@@ -215,19 +227,19 @@ afterwards.
 A `NewsdataValidationException` is thrown — before any HTTP request — when:
 
 - a parameter is not accepted by that endpoint;
-- mutually-exclusive parameters are set together — version 1:
-  `q`/`qInTitle`/`qInMeta`, `country`/`excludecountry`,
-  `category`/`excludecategory`, `language`/`excludelanguage`,
-  `domain`/`domainurl`/`excludedomain`/`excludedomainurl`; version 2:
+- mutually-exclusive parameters are set together —
   `q`/`q_in_title`/`q_in_meta`, `country`/`exclude_country`,
   `category`/`exclude_category`, `language`/`exclude_language`,
-  `source_url`/`exclude_source_url`;
+  `source_url`/`exclude_source_url` (the v1 names are grouped the same way,
+  with `domain`/`domainurl`/`excludedomain`/`excludedomainurl` as one group);
 - `size` is outside 1–50;
-- `sentiment_score` is set without `sentiment`;
-- a count endpoint is missing `from_date` or `to_date`.
+- `sentiment_score` is set without `sentiment`, or is NaN or an infinity
+  (as a number or a string);
+- a v1 count method (`CountAsync`, `CryptoCountAsync`, `MarketCountAsync`) is
+  missing `from_date` or `to_date`; on the v2 count methods both are optional.
 
-Booleans for `full_content`, `image`, `video`, `removeduplicate`, and the
-version 2 `content` and `remove_duplicate` are coerced to `"1"`/`"0"`.
+Booleans for `content`, `image`, `video` and `remove_duplicate` (v1:
+`full_content`, `removeduplicate`) are coerced to `"1"`/`"0"`.
 
 ## Real-time news (WebSocket)
 
@@ -311,7 +323,7 @@ All connection options are optional:
 ```csharp
 using var ws = new NewsDataApiWebSocket(client, new NewsDataApiWebSocketOptions
 {
-    BaseUrl           = "wss://ws.newsdata.io/ws/event",  // staging / self-hosted / proxied
+    BaseUrl           = "wss://ws.newsdata.io/ws/event",  // production default; change only for staging / self-hosted
     Reconnect         = true,                             // default true
     ReconnectDelay    = TimeSpan.FromSeconds(1),          // first delay; doubles each retry
     ReconnectDelayMax = TimeSpan.FromSeconds(30),         // cap on the delay
@@ -333,7 +345,7 @@ using Newsdata.Api.Exceptions;
 
 try
 {
-    await client.LatestAsync(Params.Of().With("q", "news"));
+    await client.NewsV2Async(Params.Of().With("q", "news"));
 }
 catch (NewsdataValidationException e) { /* bad param — e.Param */ }
 catch (NewsdataAuthException e)       { /* 401 / 403 */ }
@@ -380,7 +392,7 @@ using var client = new NewsDataApiClient(new NewsDataApiClientOptions
 ```
 
 `BaseUrl` is the API root **without** a version segment; the default is
-`https://newsdata.io/api/` and the client adds `1/…` or `2/…` itself. Before
+`https://newsdata.io/api/` and the client adds `2/…` or `1/…` itself. Before
 0.3.0 it included the version (`https://newsdata.io/api/1/`), so drop the
 trailing `1/` if you override it.
 
@@ -411,21 +423,24 @@ disposes the underlying `HttpClient` if it created it.
 
 ```bash
 dotnet build
-dotnet test                        # 33 tests, no API key needed
+dotnet test                        # offline unit tests, no API key needed
 dotnet pack -c Release             # produces .nupkg + .snupkg
 ```
 
-Tests use a custom `HttpMessageHandler` mock — no WireMock, no network,
-no external test dep.
+The suite covers parameter validation, retries and backoff, pagination,
+v1 and v2 response decoding, and the WebSocket client. Tests use a custom
+`HttpMessageHandler` mock and a local in-process WebSocket server — no
+WireMock, no network, no external test dep.
 
 ## Releasing
 
 Tag-push driven. Bump `<Version>` in `src/Newsdata.Api/Newsdata.Api.csproj`,
-push a `v`-prefixed tag, and `publish.yml` does the rest:
+push a `v`-prefixed tag, and `publish.yml` does the rest. The tag must be
+`v` followed by that exact `<Version>`, or the publish workflow fails:
 
 ```bash
-git tag -a v0.0.2 -m "v0.0.2"
-git push origin v0.0.2
+git tag -a vX.Y.Z -m "vX.Y.Z"      # X.Y.Z = the csproj <Version>
+git push origin vX.Y.Z
 ```
 
 See [`.github/workflows/publish.yml`](.github/workflows/publish.yml) for

@@ -68,6 +68,18 @@ internal static class Constants
     public static readonly IReadOnlySet<string> ResultsOptional =
         new HashSet<string> { "websocket_register", "websocket_fetch", "websocket_delete" };
 
+    /// <summary>
+    /// Endpoints the pagination helpers accept: the news and count endpoints.
+    /// The sources and real-time query endpoints are not paged.
+    /// </summary>
+    public static readonly IReadOnlySet<string> PageableEndpoints =
+        new HashSet<string>
+        {
+            "latest", "archive", "crypto", "market", "count", "crypto_count", "market_count",
+            "news_v2", "market_v2", "crypto_v2",
+            "count_news_v2", "count_market_v2", "count_crypto_v2",
+        };
+
     /// <summary>Real-time WebSocket endpoint.</summary>
     public const string WsBaseUrl = "wss://ws.newsdata.io/ws/event";
 

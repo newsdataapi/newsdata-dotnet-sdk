@@ -1,13 +1,14 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Newsdata.Api;
 using Newsdata.Api.Exceptions;
 using Xunit;
 
 namespace Newsdata.Api.Tests;
 
-/// <summary>The 429 retry rule, the backoff floor, and rawQuery across pages.</summary>
+/// <summary>The 429 retry rule, the backoff floor, rawQuery across pages, which endpoints page, and v2 count paging.</summary>
 public class RetryAndPagingTests
 {
     private sealed class ScriptedHandler : HttpMessageHandler
@@ -144,5 +145,209 @@ public class RetryAndPagingTests
         Assert.Equal(2, pages);
         Assert.Contains("page=p2", handler.Calls[1].Query);
         Assert.Contains("language=en", handler.Calls[1].Query);
+    }
+
+    // ---- which endpoints page --------------------------------------------------
+
+    public static TheoryData<string> PageableEndpoints => new()
+    {
+        Endpoint.Latest, Endpoint.Archive, Endpoint.Crypto, Endpoint.Market,
+        Endpoint.Count, Endpoint.CryptoCount, Endpoint.MarketCount,
+        Endpoint.NewsV2, Endpoint.MarketV2, Endpoint.CryptoV2,
+        Endpoint.CountNewsV2, Endpoint.CountMarketV2, Endpoint.CountCryptoV2,
+    };
+
+    public static TheoryData<string> NonPageableEndpoints => new()
+    {
+        Endpoint.Sources, Endpoint.SourcesV2,
+        Endpoint.WebsocketRegister, Endpoint.WebsocketFetch, Endpoint.WebsocketDelete,
+    };
+
+    private static Params PagingParams(string endpoint)
+    {
+        var p = Params.Of().With("q", "x");
+        return Constants.RequiresDateRange.Contains(endpoint)
+            ? p.With("from_date", "2026-11-01").With("to_date", "2026-11-02")
+            : p;
+    }
+
+    [Theory]
+    [MemberData(nameof(NonPageableEndpoints))]
+    public async Task ScrollAllAsync_rejects_an_endpoint_that_does_not_page(string endpoint)
+    {
+        var handler = TwoV2Pages();
+        using var client = Client(handler);
+
+        var err = await Assert.ThrowsAsync<NewsdataValidationException>(
+            () => client.ScrollAllAsync(endpoint, Params.Of()));
+
+        Assert.Equal($"ScrollAllAsync is not supported for the {endpoint} endpoint", err.Message);
+        Assert.Empty(handler.Calls);
+    }
+
+    [Theory]
+    [MemberData(nameof(NonPageableEndpoints))]
+    public async Task Paginate_rejects_an_endpoint_that_does_not_page(string endpoint)
+    {
+        var handler = TwoV2Pages();
+        using var client = Client(handler);
+
+        var err = await Assert.ThrowsAsync<NewsdataValidationException>(async () =>
+        {
+            await foreach (var _ in client.Paginate(endpoint, Params.Of())) { }
+        });
+
+        Assert.Equal($"Paginate is not supported for the {endpoint} endpoint", err.Message);
+        Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public async Task ScrollAllAsync_rejects_a_null_endpoint()
+    {
+        var handler = TwoV2Pages();
+        using var client = Client(handler);
+
+        var err = await Assert.ThrowsAsync<ArgumentNullException>(
+            () => client.ScrollAllAsync(null!, Params.Of()));
+
+        Assert.Equal("endpoint", err.ParamName);
+        Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public async Task Paginate_rejects_a_null_endpoint()
+    {
+        var handler = TwoV2Pages();
+        using var client = Client(handler);
+
+        var err = await Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        {
+            await foreach (var _ in client.Paginate(null!, Params.Of())) { }
+        });
+
+        Assert.Equal("endpoint", err.ParamName);
+        Assert.Empty(handler.Calls);
+    }
+
+    // ---- the ScrollAllAsync cap ------------------------------------------------
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(int.MinValue)]
+    public async Task ScrollAllAsync_rejects_a_negative_maxResults(int maxResults)
+    {
+        var handler = TwoV2Pages();
+        using var client = Client(handler);
+
+        var err = await Assert.ThrowsAsync<NewsdataValidationException>(
+            () => client.ScrollAllAsync(Endpoint.NewsV2, Params.Of().With("q", "x"), maxResults));
+
+        Assert.Contains("maxResults", err.Message);
+        Assert.Equal("maxResults", err.Param);
+        Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public async Task ScrollAllAsync_with_a_zero_maxResults_follows_every_page()
+    {
+        var handler = TwoV2Pages();
+        using var client = Client(handler);
+
+        var merged = await client.ScrollAllAsync(Endpoint.NewsV2, Params.Of().With("q", "x"), maxResults: 0);
+
+        Assert.Equal(2, merged.Results.GetArrayLength());
+        Assert.Equal(2, handler.Calls.Count);
+    }
+
+    [Theory]
+    [MemberData(nameof(PageableEndpoints))]
+    public async Task Both_helpers_page_every_news_and_count_endpoint(string endpoint)
+    {
+        var scrollHandler = TwoV2Pages();
+        using (var client = Client(scrollHandler))
+        {
+            var merged = await client.ScrollAllAsync(endpoint, PagingParams(endpoint));
+            Assert.Equal(2, merged.Results.GetArrayLength());
+        }
+        Assert.Equal(2, scrollHandler.Calls.Count);
+        Assert.Contains("page=p2", scrollHandler.Calls[1].Query);
+
+        var pageHandler = TwoV2Pages();
+        using (var client = Client(pageHandler))
+        {
+            var pages = 0;
+            await foreach (var _ in client.Paginate(endpoint, PagingParams(endpoint))) pages++;
+            Assert.Equal(2, pages);
+        }
+        Assert.Contains("page=p2", pageHandler.Calls[1].Query);
+    }
+
+    // ---- v2 count across pages (Results is always a per-interval array) --------
+
+    private static readonly string[] CountBuckets =
+    {
+        "2026-11-29T15:00:00Z", "2026-11-29T14:00:00Z", "2026-11-29T13:00:00Z",
+        "2026-11-29T12:00:00Z", "2026-11-29T11:00:00Z",
+    };
+
+    private static string Bucket(int i) => $"{{\"date_time\":\"{CountBuckets[i]}\",\"count\":{16 + i}}}";
+
+    private static ScriptedHandler TwoV2CountPages() => new(n => Resp(HttpStatusCode.OK, n == 1
+        ? $"{{\"status\":\"success\",\"total_results\":4352,\"results\":[{Bucket(0)},{Bucket(1)},{Bucket(2)}],\"next_page\":\"1795784400000000000\"}}"
+        : $"{{\"status\":\"success\",\"total_results\":4352,\"results\":[{Bucket(3)},{Bucket(4)}],\"next_page\":null}}"));
+
+    private static void AssertBuckets(JsonElement results, int expected)
+    {
+        Assert.Equal(JsonValueKind.Array, results.ValueKind);
+        Assert.Equal(expected, results.GetArrayLength());
+        for (var i = 0; i < expected; i++)
+        {
+            Assert.Equal(CountBuckets[i], results[i].GetProperty("date_time").GetString());
+            Assert.Equal(16 + i, results[i].GetProperty("count").GetInt32());
+        }
+    }
+
+    [Fact]
+    public async Task ScrollAllAsync_merges_the_v2_count_buckets_across_pages()
+    {
+        var handler = TwoV2CountPages();
+        using var client = Client(handler);
+
+        var merged = await client.ScrollAllAsync(Endpoint.CountNewsV2,
+            Params.Of().With("q", "x").With("interval", "hour"));
+
+        AssertBuckets(merged.Results, 5);
+        Assert.Equal(4352, merged.TotalResults);
+        Assert.Null(merged.GetAggregate());
+        Assert.Equal(2, handler.Calls.Count);
+        Assert.EndsWith("/2/count/news", handler.Calls[1].AbsolutePath);
+        Assert.Contains("page=1795784400000000000", handler.Calls[1].Query);
+    }
+
+    [Fact]
+    public async Task ScrollAllAsync_caps_the_v2_count_buckets()
+    {
+        using var client = Client(TwoV2CountPages());
+
+        var merged = await client.ScrollAllAsync(Endpoint.CountNewsV2,
+            Params.Of().With("q", "x").With("interval", "hour"), maxResults: 4);
+
+        AssertBuckets(merged.Results, 4);
+    }
+
+    [Fact]
+    public async Task Paginate_yields_each_v2_count_page()
+    {
+        using var client = Client(TwoV2CountPages());
+
+        var pages = new List<NewsdataResponse>();
+        await foreach (var page in client.Paginate(Endpoint.CountNewsV2,
+            Params.Of().With("q", "x").With("interval", "hour"))) pages.Add(page);
+
+        Assert.Equal(2, pages.Count);
+        AssertBuckets(pages[0].Results, 3);
+        Assert.Equal(2, pages[1].Results.GetArrayLength());
+        Assert.Equal(CountBuckets[3], pages[1].Results[0].GetProperty("date_time").GetString());
+        Assert.Equal(CountBuckets[4], pages[1].Results[1].GetProperty("date_time").GetString());
     }
 }

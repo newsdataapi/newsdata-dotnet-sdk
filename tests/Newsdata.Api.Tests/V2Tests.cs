@@ -213,16 +213,16 @@ public class V2Tests
             return calls == 1
                 ? Resp(HttpStatusCode.OK,
                     "{\"status\":\"success\",\"total_results\":2," +
-                    "\"results\":[{\"article_id\":\"1\"}],\"next_page\":\"p2\"}")
+                    "\"results\":[{\"id\":\"1\"}],\"next_page\":\"p2\"}")
                 : Resp(HttpStatusCode.OK,
                     "{\"status\":\"success\",\"total_results\":2," +
-                    "\"results\":[{\"article_id\":\"2\"}]}");
+                    "\"results\":[{\"id\":\"2\"}]}");
         });
         using var client = ClientWith(handler);
 
         var merged = await client.ScrollAllAsync(Endpoint.NewsV2, Params.Of().With("q", "x"));
 
-        Assert.Equal(2, merged.GetArticles().Count);
+        Assert.Equal(new[] { "1", "2" }, merged.GetArticlesV2().Select(a => a.Id));
         Assert.Equal(2, calls);
         Assert.Contains("page=p2", handler.CalledUris[1].Query);
     }

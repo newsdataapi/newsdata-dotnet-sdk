@@ -10,13 +10,14 @@ namespace Newsdata.Api;
 /// <para><see cref="Results"/> is held as a raw <see cref="JsonElement"/>
 /// because its shape varies by endpoint:</para>
 /// <list type="bullet">
-///   <item>News endpoints (latest, archive, crypto, market) return an array of articles.</item>
-///   <item>Count endpoints return an aggregate object on the final page.</item>
+///   <item>News endpoints (v2 news, market, crypto; v1 latest, archive, crypto, market) return an array of articles.</item>
+///   <item>The v2 count endpoints return an array of per-interval counts, each with <c>date_time</c> and <c>count</c>, and the overall count in <see cref="TotalResults"/>.</item>
+///   <item>The v1 count endpoints return one aggregate object when called without an <c>interval</c>, and an array of per-interval counts with one.</item>
 /// </list>
-/// Use <see cref="GetArticles"/> / <see cref="GetArticlesV2"/> /
-/// <see cref="GetAggregate"/> to decode it. <c>GetArticles</c> decodes the v1
-/// article layout, <c>GetArticlesV2</c> the v2 one; the real-time stream
-/// carries v2 articles.
+/// Use <see cref="GetArticlesV2"/> / <see cref="GetArticles"/> /
+/// <see cref="GetAggregate"/> to decode it. <c>GetArticlesV2</c> decodes the
+/// v2 article layout (the v2 endpoints and the real-time stream),
+/// <c>GetArticles</c> the v1 one.
 /// </summary>
 public sealed class NewsdataResponse
 {
@@ -42,8 +43,13 @@ public sealed class NewsdataResponse
     };
 
     /// <summary>
-    /// Decode <see cref="Results"/> as a list of articles. Returns an empty
-    /// list when <c>Results</c> is empty or not a JSON array.
+    /// Decode <see cref="Results"/> as a list of v1 articles — the layout of
+    /// the v1 endpoints. Returns an empty list when <c>Results</c> is empty or
+    /// not a JSON array.
+    ///
+    /// <para>Use <see cref="GetArticlesV2"/> instead for the v2 endpoints and
+    /// the real-time stream, whose articles spell the same data differently
+    /// (<c>url</c>, <c>published_at</c>, <c>id</c>).</para>
     /// </summary>
     /// <exception cref="Exceptions.NewsdataException">The articles cannot be
     /// decoded; the <see cref="JsonException"/> is the inner exception.</exception>
@@ -85,9 +91,10 @@ public sealed class NewsdataResponse
     }
 
     /// <summary>
-    /// Decode <see cref="Results"/> as a map (the shape count endpoints return
-    /// on the final page). Returns <c>null</c> when <c>Results</c> is not an
-    /// object.
+    /// Decode <see cref="Results"/> as a map — the shape the v1 count endpoints
+    /// return without an <c>interval</c>. Returns <c>null</c> when
+    /// <c>Results</c> is not an object, as on every v2 count response; read
+    /// those through <see cref="TotalResults"/> and <see cref="Results"/>.
     /// </summary>
     public IReadOnlyDictionary<string, JsonElement>? GetAggregate()
     {

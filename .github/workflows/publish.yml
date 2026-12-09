@@ -1,6 +1,7 @@
 name: Publish to NuGet
 
-# Publishes to NuGet.org when a v-prefixed tag is pushed (e.g. v0.0.2).
+# Publishes to NuGet.org when a v-prefixed tag is pushed: v + the csproj
+# <Version>, e.g. vX.Y.Z.
 # Optionally trigger manually from the Actions tab.
 #
 # Tokenless publishing via OIDC trusted publishing: no API key is stored.
@@ -27,7 +28,7 @@ on:
 
 # One publish per ref at a time. GitHub can deliver a tag push more than once;
 # without this, two runs race and the registry rejects the loser as a duplicate
-# coordinate (seen on the v0.2.0 Maven Central release).
+# version.
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false

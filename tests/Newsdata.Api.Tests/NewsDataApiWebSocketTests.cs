@@ -75,7 +75,7 @@ public class NewsDataApiWebSocketTests
         var titles = new List<string>();
         await foreach (var response in ws.StreamAsync("reg-1"))
         {
-            titles.Add(response.GetArticles()[0].Title!);
+            titles.Add(response.GetArticlesV2()[0].Title!);
             if (titles.Count == 2) break;
         }
 
@@ -117,7 +117,7 @@ public class NewsDataApiWebSocketTests
         var seen = new List<string>();
         await foreach (var response in ws.StreamAsync("reg-1"))
         {
-            seen.Add(response.GetArticles()[0].Title!);
+            seen.Add(response.GetArticlesV2()[0].Title!);
             break;
         }
 
@@ -180,7 +180,7 @@ public class NewsDataApiWebSocketTests
         string? got = null;
         await foreach (var response in ws.StreamAsync("reg-1"))
         {
-            got = response.GetArticles()[0].Title;
+            got = response.GetArticlesV2()[0].Title;
             break;
         }
 
@@ -636,7 +636,7 @@ public class NewsDataApiWebSocketTests
         string? got = null;
         await foreach (var response in ws.StreamAsync("reg-1"))
         {
-            got = response.GetArticles()[0].Title;
+            got = response.GetArticlesV2()[0].Title;
             break;
         }
 
