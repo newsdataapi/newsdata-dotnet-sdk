@@ -81,8 +81,7 @@ public sealed record ArticleV2(
     /// <summary>
     /// Whether a value is the API's "not in your plan" notice rather than real
     /// data. The notice arrives in the field itself, so a withheld list field
-    /// holds the single notice string and a withheld sentiment carries it in
-    /// <see cref="ArticleV2Sentiment.Label"/>.
+    /// holds the single notice string.
     /// </summary>
     /// <param name="value">A field value, possibly <c>null</c>.</param>
     /// <returns><c>true</c> when the value is a plan notice.</returns>
@@ -157,10 +156,9 @@ public sealed record ArticleV2Ai(
 /// the platform adds later is still decoded; the keys today are
 /// <c>"negative"</c>, <c>"neutral"</c> and <c>"positive"</c>.</para>
 ///
-/// <para>When your plan does not include sentiment, the API sends its notice
-/// string in place of the object. It is decoded into <c>Label</c> with an
-/// empty score, where <see cref="ArticleV2.IsPlanNotice"/> recognises
-/// it.</para>
+/// <para>If the API sends its "not in your plan" notice string in place of the
+/// object, it is decoded into <c>Label</c> with an empty score, where
+/// <see cref="ArticleV2.IsPlanNotice"/> recognises it.</para>
 /// </summary>
 /// <param name="Label">The winning class, or a plan notice.</param>
 /// <param name="Score">Confidence per class, as percentages. Never <c>null</c>.</param>
@@ -248,10 +246,11 @@ internal sealed class ArticleV2SentimentConverter : JsonConverter<ArticleV2Senti
 /// Reads a string list that the API may also send as a single string.
 ///
 /// <para>The v2 list fields (<c>country</c>, <c>keyword</c>, <c>ai.tag</c>, …)
-/// are JSON arrays, but the API replaces the whole field with one "not in your
-/// plan" notice string when the plan does not include it. Plain list
-/// deserialization fails on that; this yields a one-element list instead,
-/// which <see cref="ArticleV2.IsPlanNotice"/> recognises.</para>
+/// are JSON arrays, but the API replaces a field the plan does not include
+/// (such as <c>ai.region</c> outside the Corporate plan) with one "not in your
+/// plan" notice string. Plain list deserialization fails on that; this yields
+/// a one-element list instead, which <see cref="ArticleV2.IsPlanNotice"/>
+/// recognises.</para>
 /// </summary>
 internal sealed class StringListConverter : JsonConverter<IReadOnlyList<string>?>
 {

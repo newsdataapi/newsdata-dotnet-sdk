@@ -11,10 +11,11 @@ namespace Newsdata.Api;
 /// <para>Record type — immutable; access fields via property syntax.
 /// JSON keys use the API's snake_case; property names are PascalCase.</para>
 ///
-/// <para>On plans without the AI add-ons the API sends a plain notice string
-/// in place of <c>ai_tag</c>, <c>ai_region</c> and <c>ai_org</c>; the list
-/// then holds that one notice (<see cref="ArticleV2.IsPlanNotice"/>
-/// recognises it). A field the API does not send is <c>null</c>.</para>
+/// <para>The API sends a plain notice string in place of a field the plan does
+/// not include: <c>ai_region</c> and <c>ai_org</c> outside the Corporate plan,
+/// <c>ai_summary</c> and <c>content</c> on plans without them. A list field
+/// then holds that one notice (<see cref="ArticleV2.IsPlanNotice"/> recognises
+/// it). A field the API does not send is <c>null</c>.</para>
 ///
 /// <para>The crypto endpoint fills <c>Coin</c>; the market endpoint fills
 /// <c>Symbol</c> and <c>MarketId</c>. The last four parameters are optional,
