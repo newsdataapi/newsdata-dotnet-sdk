@@ -14,13 +14,17 @@ namespace Newsdata.Api;
 ///
 /// <para>Registers, lists, and deletes the account's real-time queries and
 /// streams the responses for a registered query. The management calls go
-/// through the wrapped <see cref="NewsDataApiClient"/>:</para>
+/// through the wrapped <see cref="NewsDataApiClient"/>. Register news with
+/// <see cref="WebsocketRegisterNewsAsync"/>, or financial-market news with
+/// <see cref="WebsocketRegisterMarketAsync"/> (needs market access on the
+/// plan); a market registration's articles also carry
+/// <see cref="ArticleV2.MarketId"/> and <see cref="ArticleV2.Ticker"/>:</para>
 ///
 /// <code>
 /// using var client = new NewsDataApiClient(new NewsDataApiClientOptions { ApiKey = key });
 /// using var ws = new NewsDataApiWebSocket(client);
 ///
-/// var registered = await ws.WebsocketRegisterAsync(Params.Of().With("q", "bitcoin"));
+/// var registered = await ws.WebsocketRegisterNewsAsync(Params.Of().With("q", "bitcoin"));
 /// var id = registered.Results.GetProperty("registration_id").GetString()!;
 ///
 /// // Streamed articles use the v2 layout.
@@ -61,10 +65,31 @@ public sealed class NewsDataApiWebSocket : IDisposable
 
     // ---- query management -------------------------------------------------
 
-    /// <summary>Register a real-time query. See <see cref="NewsDataApiClient.WebsocketRegisterAsync"/>.</summary>
+    /// <summary>Register a real-time news query. See <see cref="NewsDataApiClient.WebsocketRegisterNewsAsync"/>.</summary>
+    public Task<NewsdataResponse> WebsocketRegisterNewsAsync(
+        IDictionary<string, object?>? p = null, CancellationToken ct = default)
+        => _client.WebsocketRegisterNewsAsync(p, ct);
+
+    /// <summary>
+    /// Register a real-time financial-market query; needs market access on the
+    /// plan. See <see cref="NewsDataApiClient.WebsocketRegisterMarketAsync"/>.
+    /// </summary>
+    public Task<NewsdataResponse> WebsocketRegisterMarketAsync(
+        IDictionary<string, object?>? p = null, CancellationToken ct = default)
+        => _client.WebsocketRegisterMarketAsync(p, ct);
+
+    /// <summary>
+    /// Deprecated: use <see cref="WebsocketRegisterNewsAsync"/> instead, or
+    /// <see cref="WebsocketRegisterMarketAsync"/> for market news. This method
+    /// will be removed in a future release.
+    /// <para>Takes exactly the parameters of
+    /// <see cref="WebsocketRegisterNewsAsync"/> and registers the same news
+    /// query.</para>
+    /// </summary>
+    [Obsolete("WebsocketRegisterAsync is deprecated and will be removed in a future release; use WebsocketRegisterNewsAsync instead, or WebsocketRegisterMarketAsync for market news.")]
     public Task<NewsdataResponse> WebsocketRegisterAsync(
         IDictionary<string, object?>? p = null, CancellationToken ct = default)
-        => _client.WebsocketRegisterAsync(p, ct);
+        => _client.WebsocketRegisterNewsAsync(p, ct);
 
     /// <summary>List registered queries. See <see cref="NewsDataApiClient.WebsocketFetchAsync"/>.</summary>
     public Task<NewsdataResponse> WebsocketFetchAsync(CancellationToken ct = default)
@@ -93,7 +118,8 @@ public sealed class NewsDataApiWebSocket : IDisposable
     /// <summary>
     /// Connect and yield each response for <paramref name="registrationId"/>
     /// as it arrives. Responses carry <c>status</c>, <c>total_results</c> and
-    /// <c>results</c>, and their articles use the v2 layout.
+    /// <c>results</c>, and their articles use the v2 layout (the market layout
+    /// for a market registration).
     ///
     /// <para>The error response the server sends with a refusal is never
     /// yielded: it becomes the thrown exception's message,
@@ -260,8 +286,8 @@ public sealed class NewsDataApiWebSocket : IDisposable
     /// The error for a permanent rejection. On a refusal the server accepts the
     /// handshake, sends one error response
     /// (<c>{"status":"error","results":{"message":...,"code":...}}</c>) and
-    /// closes with 1008: a bad API key or unknown registration_id
-    /// (<c>Unauthorized</c>, <c>InvalidRequest</c>), exhausted credits
+    /// closes with 1008: a bad API key, unknown registration_id, or no market
+    /// access for a market registration (<c>Unauthorized</c>, <c>InvalidRequest</c>), exhausted credits
     /// (<c>ApiLimitExceeded</c>, <c>ApiKeyLimitExceeded</c>), or too many devices
     /// on one registration_id (<c>DeviceLimitExceeded</c>); the close reason is
     /// that bare code. Every other close code — 1011 (server error), 1013 (the

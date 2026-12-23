@@ -160,7 +160,11 @@ public class RetryAndPagingTests
     public static TheoryData<string> NonPageableEndpoints => new()
     {
         Endpoint.Sources, Endpoint.SourcesV2,
-        Endpoint.WebsocketRegister, Endpoint.WebsocketFetch, Endpoint.WebsocketDelete,
+        Endpoint.WebsocketRegisterNews, Endpoint.WebsocketRegisterMarket,
+#pragma warning disable CS0618 // deliberate: the deprecated identifier is still rejected
+        Endpoint.WebsocketRegister,
+#pragma warning restore CS0618
+        Endpoint.WebsocketFetch, Endpoint.WebsocketDelete,
     };
 
     private static Params PagingParams(string endpoint)

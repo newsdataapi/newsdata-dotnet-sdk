@@ -67,8 +67,22 @@ public static class Endpoint
     /// <summary><c>/2/count/crypto</c> — crypto article counts per time interval.</summary>
     public const string CountCryptoV2 = "count_crypto_v2";
 
-    /// <summary><c>/2/websocket/register</c> — register a real-time query.</summary>
+    /// <summary>
+    /// <c>/2/websocket/register</c> — register a real-time news query.
+    /// Deprecated: use <see cref="WebsocketRegisterNews"/> instead. This
+    /// identifier will be removed in a future release.
+    /// </summary>
+    [Obsolete("Endpoint.WebsocketRegister is deprecated and will be removed in a future release; use Endpoint.WebsocketRegisterNews instead.")]
     public const string WebsocketRegister = "websocket_register";
+
+    /// <summary><c>/2/websocket/register/news</c> — register a real-time news query.</summary>
+    public const string WebsocketRegisterNews = "websocket_register_news";
+
+    /// <summary>
+    /// <c>/2/websocket/register/market</c> — register a real-time
+    /// financial-market query.
+    /// </summary>
+    public const string WebsocketRegisterMarket = "websocket_register_market";
 
     /// <summary><c>/2/websocket/fetch</c> — list registered real-time queries.</summary>
     public const string WebsocketFetch = "websocket_fetch";

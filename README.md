@@ -80,7 +80,9 @@ Every method accepts an optional `CancellationToken` as the last argument.
 | `client.CountNewsV2Async(params)` | `/2/count/news` | News article counts per time interval |
 | `client.CountMarketV2Async(params)` | `/2/count/market` | Market article counts per time interval |
 | `client.CountCryptoV2Async(params)` | `/2/count/crypto` | Crypto article counts per time interval |
-| `client.WebsocketRegisterAsync(params)` | `/2/websocket/register` | Register a real-time query |
+| `client.WebsocketRegisterNewsAsync(params)` | `/2/websocket/register/news` | Register a real-time news query |
+| `client.WebsocketRegisterMarketAsync(params)` | `/2/websocket/register/market` | Register a real-time market news query (needs market access) |
+| `client.WebsocketRegisterAsync(params)` | `/2/websocket/register/news` | Deprecated: use `WebsocketRegisterNewsAsync` (or `WebsocketRegisterMarketAsync` for market news) |
 | `client.WebsocketFetchAsync()` | `/2/websocket/fetch` | List registered queries |
 | `client.WebsocketDeleteAsync(id)` | `/2/websocket/delete` | Delete a registered query |
 
@@ -203,8 +205,9 @@ Use `break` (or a cancelled `CancellationToken`) to stop the `await foreach`
 early.
 
 Only the news and count endpoints page. Any other identifier
-(`Endpoint.Sources`, `Endpoint.SourcesV2`, `Endpoint.WebsocketRegister`,
-`Endpoint.WebsocketFetch`, `Endpoint.WebsocketDelete`) makes both helpers
+(`Endpoint.Sources`, `Endpoint.SourcesV2`, `Endpoint.WebsocketRegisterNews`,
+`Endpoint.WebsocketRegisterMarket`, `Endpoint.WebsocketFetch`,
+`Endpoint.WebsocketDelete`) makes both helpers
 throw a `NewsdataValidationException` before any request, e.g.
 `ScrollAllAsync is not supported for the sources_v2 endpoint`; `Paginate`
 throws it when the `await foreach` starts.
@@ -219,9 +222,10 @@ await client.NewsV2Async(Params.Of()
 `rawQuery` is mutually exclusive with every other parameter and is parsed
 and validated against the endpoint's allowed keys before the request leaves
 (for the v1 count endpoints it must also carry `from_date` and `to_date`).
-It works with `ScrollAllAsync`, `Paginate` and `WebsocketRegisterAsync` too:
-parameters are validated once, and the page cursor (or `news_type`) is added
-afterwards.
+It works with `ScrollAllAsync`, `Paginate`, `WebsocketRegisterNewsAsync` and
+`WebsocketRegisterMarketAsync` too: parameters are validated once, and the page
+cursor is added afterwards. Each register method's rawQuery takes only that
+method's own parameters.
 
 ## Client-side validation
 
@@ -248,29 +252,53 @@ The real-time service is part of API v2. Register a query first — the returned
 `registration_id` identifies it from then on:
 
 ```csharp
-var registered = await client.WebsocketRegisterAsync(
+var registered = await client.WebsocketRegisterNewsAsync(
     Params.Of().With("q", "bitcoin").With("language", "en"));
 var registrationId = registered.Results.GetProperty("registration_id").GetString()!;
 ```
 
-`WebsocketRegisterAsync` takes the same filter names as `NewsV2Async` (`q`,
+`WebsocketRegisterNewsAsync` takes the same filter names as `NewsV2Async` (`q`,
 `q_in_title`, `country`, `exclude_country`, `source_url`, `content`,
 `exclude_field`, `timezone`, …) — the date, paging and sorting filters, `id`
-and `url` don't apply to a standing query. Registering an identical query twice
-throws `NewsdataApiException` with status 409; the existing id is in its
-response body.
+and `url` don't apply to a standing query.
+
+For financial-market news, `WebsocketRegisterMarketAsync` takes the filter
+names of `MarketV2Async` the same way — `market_id` included (listing ids such
+as `aapl-us-vy`); `category`, `exclude_category` and `region` are not accepted
+and throw a `NewsdataValidationException` before any request. It needs market
+access on your plan; without it the server answers 403, which throws a
+`NewsdataAuthException`:
+
+```csharp
+var market = await client.WebsocketRegisterMarketAsync(
+    Params.Of().With("market_id", new[] { "aapl-us-vy", "msft-us-vy" }));
+var marketRegistrationId = market.Results.GetProperty("registration_id").GetString()!;
+```
+
+The original `WebsocketRegisterAsync` (on `NewsDataApiClient` and
+`NewsDataApiWebSocket`) still registers a news query exactly as
+`WebsocketRegisterNewsAsync` does, but it is deprecated: it is marked
+`[Obsolete]`, so calling it gives a compile-time CS0618 warning, and it will be
+removed in a future release. The `Endpoint.WebsocketRegister` identifier is
+deprecated the same way; use `Endpoint.WebsocketRegisterNews` instead.
+
+Registering an identical query twice throws `NewsdataApiException` with status
+409; the existing id is in its response body.
 
 `WebsocketFetchAsync()` lists every registered query: `Results` is an array
-with one entry per query, carrying its `registration_id`, the filters it was
-registered with (`query`), how many devices are streaming it now
-(`active_clients`) and when one last connected (`last_used`, UTC).
+with one entry per query, carrying its `registration_id`, its `stream_type`
+(`news` or `market`), the filters it was registered with (`query`), how many
+devices are streaming it now (`active_clients`) and when one last connected
+(`last_used`, UTC).
 `WebsocketDeleteAsync(id)` removes one. Once every registration the plan allows
 is in use, registering another throws a 429 `NewsdataRateLimitException`
 carrying the code `RegistrationLimitExceeded`; it is not retried, since only
 deleting a registration frees a slot.
 
 Then stream. Each response carries `Status`, `TotalResults` and `Results`, and
-its articles use the v2 layout, so decode them with `GetArticlesV2()`:
+its articles use the v2 layout, so decode them with `GetArticlesV2()`. For a
+market registration they use the `MarketV2Async` layout: `MarketId` and
+`Ticker` are set, and `Category` and `Ai.Region` are absent (`null`):
 
 ```csharp
 using var ws = new NewsDataApiWebSocket(client);
@@ -282,14 +310,32 @@ await foreach (var response in ws.StreamAsync(registrationId))
 }
 ```
 
+For a market registration, print the tickers with each title:
+
+```csharp
+using var ws = new NewsDataApiWebSocket(client);
+
+await foreach (var response in ws.StreamAsync(marketRegistrationId))
+{
+    foreach (var article in response.GetArticlesV2())
+        if (article.Ticker is { Count: > 0 } tickers)
+            Console.WriteLine($"[{string.Join(", ", tickers)}] {article.Title}");
+}
+```
+
 Break out of the loop, cancel the token, or dispose the instance to stop; the
 connection is closed either way.
+
+A runnable example registers a demo query and streams it until Ctrl-C:
+`NEWSDATA_API_KEY=<your key> dotnet run --project examples/WebSocketExample`
+(add `NEWSDATA_WS_TYPE=market` for a market query).
 
 Transient drops (network errors, server restarts, abnormal closes) are
 reconnected automatically with a capped exponential backoff. Set
 `Reconnect = false` to stop on the first disconnect instead. A permanent
 rejection — bad API key or unknown
-`registration_id`, exhausted API credits, or too many simultaneous devices — throws
+`registration_id`, missing market access (for a market registration),
+exhausted API credits, or too many simultaneous devices — throws
 `NewsdataWebSocketAuthException` and is **not** retried.
 
 When it refuses a connection, the server accepts the handshake, sends one error
@@ -297,8 +343,9 @@ response — `{"status":"error","results":{"message":"…","code":"…"}}` — a
 closes. The stream never yields that response: it becomes the exception, whose
 `Message` is the server's explanation, `ErrorCode` its code and `ResponseBody`
 the raw response. Close code **1008** is permanent; its reason is the bare
-code: `Unauthorized` or `InvalidRequest` (bad key or unknown
-`registration_id`), `ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
+code: `Unauthorized` or `InvalidRequest` (bad key, unknown
+`registration_id`, or no market access for a market registration),
+`ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
 up), `DeviceLimitExceeded` (more than 5 devices on one `registration_id`).
 Every other close code — `1011` (server error) and `1013` (the client read too
 slowly) included — is transient and reconnects; with `Reconnect = false` it

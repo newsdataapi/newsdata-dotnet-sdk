@@ -205,6 +205,62 @@ public class ArticleV2Tests
         Assert.Equal("https://www.example.com/business/central-bank-holds-rates", articles[0].Url);
     }
 
+    /// <summary>
+    /// One article in the market layout, which a market real-time
+    /// registration streams: market_id and ticker, no category, no ai.region.
+    /// </summary>
+    private const string MarketArticle = """
+        {
+          "id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+          "title": "Tech shares rise ahead of earnings",
+          "meta_description": "Technology stocks gained in early trading.",
+          "content": "Full article text...",
+          "url": "https://www.example.com/markets/tech-shares-rise",
+          "published_at": "2026-12-18T14:05:00Z",
+          "fetched_at": "2026-12-18T14:07:10Z",
+          "datatype": "news",
+          "language": "english",
+          "country": ["united states of america"],
+          "keyword": ["earnings"],
+          "creator": ["John Roe"],
+          "market_id": ["aapl-us-vy", "msft-us-vy"],
+          "ticker": ["AAPL", "MSFT"],
+          "duplicate": false,
+          "media": {"image_url": "https://www.example.com/images/tech.jpg", "video_url": null},
+          "source": {
+            "name": "Example Markets",
+            "url": "https://www.example.com",
+            "icon_url": "https://www.example.com/icon.png",
+            "priority": 2100
+          },
+          "ai": {
+            "summary": "Technology shares moved higher.",
+            "sentiment": {"label": "positive", "score": {"negative": 3.1, "neutral": 20.4, "positive": 76.5}},
+            "tag": ["stock market"],
+            "organization": ["apple", "microsoft"]
+          }
+        }
+        """;
+
+    [Fact]
+    public void GetArticlesV2_decodes_a_market_layout_article()
+    {
+        var response = Envelope($"[{MarketArticle}]");
+
+        var a = Assert.Single(response.GetArticlesV2());
+
+        Assert.Equal("0a1b2c3d4e5f60718293a4b5c6d7e8f9", a.Id);
+        Assert.Equal(new[] { "aapl-us-vy", "msft-us-vy" }, a.MarketId);
+        Assert.Equal(new[] { "AAPL", "MSFT" }, a.Ticker);
+        Assert.Null(a.Category);
+        Assert.Equal("Example Markets", a.Source!.Name);
+        Assert.Equal(2100, a.Source.Priority);
+        Assert.Equal("positive", a.Ai!.Sentiment!.Label);
+        Assert.Equal(new[] { "stock market" }, a.Ai.Tag);
+        Assert.Equal(new[] { "apple", "microsoft" }, a.Ai.Organization);
+        Assert.Null(a.Ai.Region);
+    }
+
     [Fact]
     public void GetArticlesV2_on_an_aggregate_page_is_empty()
     {
