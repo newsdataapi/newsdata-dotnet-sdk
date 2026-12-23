@@ -151,34 +151,66 @@ public sealed class NewsDataApiClient : IDisposable
     // ---- real-time query management ---------------------------------------
 
     /// <summary>
-    /// Register a real-time WebSocket query. <c>POST /2/websocket/register</c>.
+    /// Register a real-time WebSocket query for news.
+    /// <c>POST /2/websocket/register/news</c>.
     /// <para>The real-time service is v2 only, so this takes the same filter
     /// names as <see cref="NewsV2Async"/> (<c>q</c>, <c>q_in_title</c>,
     /// <c>country</c>, <c>exclude_country</c>, <c>source_url</c>,
     /// <c>content</c>, <c>exclude_field</c>, <c>timezone</c>, …); the date,
     /// paging and sorting filters, <c>id</c> and <c>url</c> do not apply to a
-    /// standing query. The new query's id is at
+    /// standing query. The streamed articles use the <see cref="NewsV2Async"/>
+    /// layout. The new query's id is at
     /// <c>results.registration_id</c> — pass it to
     /// <see cref="NewsDataApiWebSocket.StreamAsync"/>.</para>
     /// <para>Registering an identical query twice throws
     /// <see cref="Exceptions.NewsdataApiException"/> with status 409; the
     /// existing id is in its response body.</para>
+    /// <para>Replaces the deprecated <c>WebsocketRegisterAsync</c>.</para>
     /// </summary>
+    public Task<NewsdataResponse> WebsocketRegisterNewsAsync(
+        IDictionary<string, object?>? p = null, CancellationToken ct = default)
+        => RequestAsync(Endpoint.WebsocketRegisterNews, p ?? Params.Of(), ct);
+
+    /// <summary>
+    /// Register a real-time WebSocket query for financial-market news.
+    /// <c>POST /2/websocket/register/market</c>.
+    /// <para>Needs market access on the plan; without it the server answers
+    /// 403, which throws <see cref="Exceptions.NewsdataAuthException"/>. Takes
+    /// the filter names of <see cref="MarketV2Async"/> that apply to a
+    /// standing query, <c>market_id</c> included (listing ids such as
+    /// <c>aapl-us-vy</c>); <c>category</c>, <c>exclude_category</c> and
+    /// <c>region</c> are not accepted and throw
+    /// <see cref="NewsdataValidationException"/> before any request.</para>
+    /// <para>The streamed articles use the <see cref="MarketV2Async"/> layout:
+    /// <see cref="ArticleV2.MarketId"/> and <see cref="ArticleV2.Ticker"/> are
+    /// set, and there is no <see cref="ArticleV2.Category"/> or
+    /// <see cref="ArticleV2Ai.Region"/>. The new query's id is at
+    /// <c>results.registration_id</c>; a duplicate throws with status 409 as
+    /// for <see cref="WebsocketRegisterNewsAsync"/>.</para>
+    /// </summary>
+    public Task<NewsdataResponse> WebsocketRegisterMarketAsync(
+        IDictionary<string, object?>? p = null, CancellationToken ct = default)
+        => RequestAsync(Endpoint.WebsocketRegisterMarket, p ?? Params.Of(), ct);
+
+    /// <summary>
+    /// Deprecated: use <see cref="WebsocketRegisterNewsAsync"/> instead, or
+    /// <see cref="WebsocketRegisterMarketAsync"/> for market news. This method
+    /// will be removed in a future release.
+    /// <para>Takes exactly the parameters of
+    /// <see cref="WebsocketRegisterNewsAsync"/> and registers the same news
+    /// query.</para>
+    /// </summary>
+    [Obsolete("WebsocketRegisterAsync is deprecated and will be removed in a future release; use WebsocketRegisterNewsAsync instead, or WebsocketRegisterMarketAsync for market news.")]
     public Task<NewsdataResponse> WebsocketRegisterAsync(
         IDictionary<string, object?>? p = null, CancellationToken ct = default)
-    {
-        // news_type names the feed; it is added after validation, so a
-        // rawQuery (which must be the only caller parameter) works too.
-        var encoded = Validator.ValidateAndEncode(Endpoint.WebsocketRegister, p ?? Params.Of());
-        encoded["news_type"] = Constants.WsNewsType;
-        return SendAsync(Endpoint.WebsocketRegister, encoded, ct);
-    }
+        => WebsocketRegisterNewsAsync(p, ct);
 
     /// <summary>
     /// List the account's registered real-time queries.
     /// <c>GET /2/websocket/fetch</c>.
     /// <para><c>results</c> is an array with one entry per query, each
-    /// carrying its <c>registration_id</c>, the filters it was registered with
+    /// carrying its <c>registration_id</c>, its <c>stream_type</c>
+    /// (<c>news</c> or <c>market</c>), the filters it was registered with
     /// (<c>query</c>), how many devices are streaming it now
     /// (<c>active_clients</c>) and when one last connected (<c>last_used</c>,
     /// UTC).</para>

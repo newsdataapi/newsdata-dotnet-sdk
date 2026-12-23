@@ -48,17 +48,19 @@ internal static class Constants
             ["count_market_v2"]  = "2/count/market",
             ["count_crypto_v2"]  = "2/count/crypto",
             // The real-time service is v2 only.
-            ["websocket_register"] = "2/websocket/register",
-            ["websocket_fetch"]    = "2/websocket/fetch",
-            ["websocket_delete"]   = "2/websocket/delete",
+            ["websocket_register_news"]   = "2/websocket/register/news",
+            ["websocket_register_market"] = "2/websocket/register/market",
+            ["websocket_fetch"]           = "2/websocket/fetch",
+            ["websocket_delete"]          = "2/websocket/delete",
         };
 
     /// <summary>HTTP method per endpoint; anything absent is a GET.</summary>
     public static readonly IReadOnlyDictionary<string, HttpMethod> EndpointMethods =
         new Dictionary<string, HttpMethod>
         {
-            ["websocket_register"] = HttpMethod.Post,
-            ["websocket_delete"]   = HttpMethod.Delete,
+            ["websocket_register_news"]   = HttpMethod.Post,
+            ["websocket_register_market"] = HttpMethod.Post,
+            ["websocket_delete"]          = HttpMethod.Delete,
         };
 
     /// <summary>
@@ -66,7 +68,10 @@ internal static class Constants
     /// they are exempt from the results-present check applied elsewhere.
     /// </summary>
     public static readonly IReadOnlySet<string> ResultsOptional =
-        new HashSet<string> { "websocket_register", "websocket_fetch", "websocket_delete" };
+        new HashSet<string>
+        {
+            "websocket_register_news", "websocket_register_market", "websocket_fetch", "websocket_delete",
+        };
 
     /// <summary>
     /// Endpoints the pagination helpers accept: the news and count endpoints.
@@ -82,11 +87,6 @@ internal static class Constants
 
     /// <summary>Real-time WebSocket endpoint.</summary>
     public const string WsBaseUrl = "wss://ws.newsdata.io/ws/event";
-
-    /// <summary>
-    /// The feed a registered query matches against; only news so far.
-    /// </summary>
-    public const string WsNewsType = "news";
 
     /// <summary>Close code the server uses for a permanent connection rejection.</summary>
     public const int WsPolicyViolation = 1008;
@@ -306,15 +306,23 @@ internal static class Constants
             // Real-time query registration. The real-time service is v2 only,
             // so these are the v2 filter names. No date or paging filters
             // apply — a registered query matches news as it is published.
-            // news_type is not accepted from the caller: WebsocketRegisterAsync
-            // adds it after validation (so it also works with rawQuery).
-            ["websocket_register"] = new HashSet<string>
+            ["websocket_register_news"] = new HashSet<string>
             {
                 "q", "q_in_title", "q_in_meta", "country", "exclude_country", "category",
                 "exclude_category", "language", "exclude_language", "source_url",
                 "exclude_source_url", "source_priority", "timezone", "content", "image",
                 "video", "remove_duplicate", "tag", "sentiment", "sentiment_score",
                 "region", "organization", "creator", "datatype", "exclude_field",
+            },
+            // Market query registration: the news list minus category,
+            // exclude_category and region, plus market_id.
+            ["websocket_register_market"] = new HashSet<string>
+            {
+                "q", "q_in_title", "q_in_meta", "country", "exclude_country", "language",
+                "exclude_language", "source_url", "exclude_source_url", "source_priority",
+                "timezone", "content", "image", "video", "remove_duplicate", "tag",
+                "sentiment", "sentiment_score", "organization", "market_id", "creator",
+                "datatype", "exclude_field",
             },
             ["websocket_fetch"]  = new HashSet<string>(),
             ["websocket_delete"] = new HashSet<string> { "registration_id" },

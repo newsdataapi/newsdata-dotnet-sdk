@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newsdata.Api;
@@ -221,33 +222,18 @@ public class NewsDataApiWebSocketTests
     // ---- query management -------------------------------------------------
 
     [Fact]
-    public async Task WebsocketRegister_posts_with_news_type()
+    public async Task WebsocketRegisterNews_posts_to_the_news_register_endpoint()
     {
         var handler = new MockHandler(_ => Resp(HttpStatusCode.OK,
             "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}"));
         using var client = ClientWith(handler);
 
-        var response = await client.WebsocketRegisterAsync(Params.Of().With("q", "bitcoin"));
+        var response = await client.WebsocketRegisterNewsAsync(Params.Of().With("q", "bitcoin"));
 
         Assert.Equal(HttpMethod.Post, handler.Requests[0].Method);
-        var url = handler.Requests[0].RequestUri!.ToString();
-        Assert.Contains("news_type=news", url);
-        Assert.Contains("q=bitcoin", url);
-        Assert.Contains("websocket/register", url);
+        Assert.Equal("/api/2/websocket/register/news", handler.Requests[0].RequestUri!.AbsolutePath);
+        Assert.Contains("q=bitcoin", handler.Requests[0].RequestUri!.Query);
         Assert.Equal("reg-9", response.Results.GetProperty("registration_id").GetString());
-    }
-
-    [Fact]
-    public async Task WebsocketRegister_does_not_mutate_caller_params()
-    {
-        var handler = new MockHandler(_ => Resp(HttpStatusCode.OK,
-            "{\"status\":\"success\",\"results\":{}}"));
-        using var client = ClientWith(handler);
-
-        var p = Params.Of().With("q", "bitcoin");
-        await client.WebsocketRegisterAsync(p);
-
-        Assert.False(p.ContainsKey("news_type"));
     }
 
     [Fact]
@@ -296,19 +282,15 @@ public class NewsDataApiWebSocketTests
 
     // ---- API version 2 ----------------------------------------------------
     // The real-time service moved to API version 2: the management endpoints
-    // sit under /2/, news_type names the v2 news feed, and a registration takes
-    // the v2 filter vocabulary only.
+    // sit under /2/, and a registration takes the v2 filter vocabulary only.
 
     [Theory]
-    [InlineData(Endpoint.WebsocketRegister, "2/websocket/register")]
+    [InlineData(Endpoint.WebsocketRegisterNews, "2/websocket/register/news")]
+    [InlineData(Endpoint.WebsocketRegisterMarket, "2/websocket/register/market")]
     [InlineData(Endpoint.WebsocketFetch, "2/websocket/fetch")]
     [InlineData(Endpoint.WebsocketDelete, "2/websocket/delete")]
     public void Websocket_endpoints_are_under_api_version_2(string endpoint, string path)
         => Assert.Equal(path, Constants.EndpointPaths[endpoint]);
-
-    [Fact]
-    public void WsNewsType_names_the_v2_news_feed()
-        => Assert.Equal("news", Constants.WsNewsType);
 
     [Theory]
     [InlineData("q_in_title")]
@@ -323,7 +305,7 @@ public class NewsDataApiWebSocketTests
     [InlineData("remove_duplicate")]
     [InlineData("exclude_field")]
     public void Register_takes_the_v2_filter_names(string name)
-        => Assert.Contains(name, Constants.Filters[Endpoint.WebsocketRegister]);
+        => Assert.Contains(name, Constants.Filters[Endpoint.WebsocketRegisterNews]);
 
     [Theory]
     [InlineData("qintitle")]
@@ -345,14 +327,14 @@ public class NewsDataApiWebSocketTests
     [InlineData("size")]
     [InlineData("sort")]
     public void Register_no_longer_takes_the_v1_filter_names(string name)
-        => Assert.DoesNotContain(name, Constants.Filters[Endpoint.WebsocketRegister]);
+        => Assert.DoesNotContain(name, Constants.Filters[Endpoint.WebsocketRegisterNews]);
 
     [Fact]
     public async Task Register_rejects_a_v1_filter_name()
     {
         using var client = PlainClient();
         await Assert.ThrowsAsync<NewsdataValidationException>(
-            () => client.WebsocketRegisterAsync(Params.Of().With("qInTitle", "pizza")));
+            () => client.WebsocketRegisterNewsAsync(Params.Of().With("qInTitle", "pizza")));
     }
 
     [Fact]
@@ -360,7 +342,7 @@ public class NewsDataApiWebSocketTests
     {
         using var client = PlainClient();
         await Assert.ThrowsAsync<NewsdataValidationException>(
-            () => client.WebsocketRegisterAsync(Params.Of()
+            () => client.WebsocketRegisterNewsAsync(Params.Of()
                 .With("source_url", "a.com")
                 .With("exclude_source_url", "b.com")));
     }
@@ -372,7 +354,7 @@ public class NewsDataApiWebSocketTests
             "{\"status\":\"success\",\"total_results\":1,\"results\":[{"
             + "\"registration_id\":\"reg-9\",\"active_clients\":2,"
             + "\"last_used\":\"2026-11-20T10:15:00Z\","
-            + "\"news_type\":\"news\",\"query\":{\"q\":\"pizza\"}}]}"));
+            + "\"stream_type\":\"news\",\"query\":{\"q\":\"pizza\"}}]}"));
         using var client = ClientWith(handler);
 
         var response = await client.WebsocketFetchAsync();
@@ -398,7 +380,7 @@ public class NewsDataApiWebSocketTests
         using var client = ClientWith(handler);
 
         var err = await Assert.ThrowsAnyAsync<NewsdataRateLimitException>(
-            () => client.WebsocketRegisterAsync(Params.Of().With("q", "x")));
+            () => client.WebsocketRegisterNewsAsync(Params.Of().With("q", "x")));
 
         Assert.IsType<NewsdataRateLimitException>(err);
         Assert.Single(handler.Requests);
@@ -644,21 +626,20 @@ public class NewsDataApiWebSocketTests
         Assert.Equal(1, server.ConnectionCount);
     }
 
-    // ---- registration: rawQuery and news_type --------------------------------
+    // ---- registration: rawQuery and a caller-supplied news_type --------------
 
     [Fact]
-    public async Task Register_with_rawQuery_sends_its_parameters_plus_news_type()
+    public async Task Register_with_rawQuery_sends_its_parameters()
     {
         var handler = new MockHandler(_ => Resp(HttpStatusCode.OK,
             "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}"));
         using var client = ClientWith(handler);
 
-        await client.WebsocketRegisterAsync(Params.Of().With("rawQuery", "q=bitcoin&language=en"));
+        await client.WebsocketRegisterNewsAsync(Params.Of().With("rawQuery", "q=bitcoin&language=en"));
 
         var query = handler.Requests.Single().RequestUri!.Query;
         Assert.Contains("q=bitcoin", query);
         Assert.Contains("language=en", query);
-        Assert.Contains("news_type=news", query);
     }
 
     [Fact]
@@ -668,7 +649,330 @@ public class NewsDataApiWebSocketTests
         using var client = ClientWith(handler);
 
         await Assert.ThrowsAsync<NewsdataValidationException>(() =>
-            client.WebsocketRegisterAsync(Params.Of().With("q", "x").With("news_type", "market")));
+            client.WebsocketRegisterNewsAsync(Params.Of().With("q", "x").With("news_type", "market")));
         Assert.Empty(handler.Requests);
+    }
+
+    // ---- registration: news and market ---------------------------------------
+    // WebsocketRegisterNewsAsync posts to /2/websocket/register/news and
+    // WebsocketRegisterMarketAsync to /2/websocket/register/market; the endpoint
+    // selects the feed. Each validates against its own allowlist (rawQuery
+    // included).
+
+    private static MockHandler RegisterHandler()
+        => new(_ => Resp(HttpStatusCode.OK,
+            "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}"));
+
+    private static System.Collections.Specialized.NameValueCollection QueryOf(HttpRequestMessage request)
+        => System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
+
+    private static Task<NewsdataResponse> Register(NewsDataApiClient client, bool market, IDictionary<string, object?> p)
+        => market ? client.WebsocketRegisterMarketAsync(p) : client.WebsocketRegisterNewsAsync(p);
+
+    [Fact]
+    public async Task WebsocketRegisterNews_sends_its_filters_without_news_type()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        var response = await client.WebsocketRegisterNewsAsync(Params.Of()
+            .With("q", "nvidia").With("category", "business"));
+
+        var request = handler.Requests.Single();
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("/api/2/websocket/register/news", request.RequestUri!.AbsolutePath);
+        var query = QueryOf(request);
+        Assert.Null(query["news_type"]);
+        Assert.Equal("nvidia", query["q"]);
+        Assert.Equal("business", query["category"]);
+        Assert.Equal("reg-9", response.Results.GetProperty("registration_id").GetString());
+    }
+
+    [Fact]
+    public async Task WebsocketRegisterMarket_sends_market_id_without_news_type()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        var response = await client.WebsocketRegisterMarketAsync(Params.Of()
+            .With("market_id", new[] { "aapl-us-vy", "msft-us-vy" }).With("image", true));
+
+        var request = handler.Requests.Single();
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("/api/2/websocket/register/market", request.RequestUri!.AbsolutePath);
+        var query = QueryOf(request);
+        Assert.Null(query["news_type"]);
+        Assert.Equal("aapl-us-vy,msft-us-vy", query["market_id"]);
+        Assert.Equal("1", query["image"]);
+        Assert.Equal("key", query["apikey"]);
+        Assert.Equal("reg-9", response.Results.GetProperty("registration_id").GetString());
+    }
+
+    [Theory]
+    [InlineData("category")]
+    [InlineData("exclude_category")]
+    [InlineData("region")]
+    public async Task WebsocketRegisterMarket_rejects_the_news_only_filters(string name)
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        var ex = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterMarketAsync(Params.Of().With("q", "earnings").With(name, "x")));
+
+        Assert.Equal(name, ex.Param);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Unsupported_filter_error_names_the_register_endpoint()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        var market = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterMarketAsync(Params.Of().With("market_id", "aapl-us-vy").With("category", "business")));
+        Assert.Equal("unsupported parameter for the websocket_register_market endpoint: category", market.Message);
+
+        var news = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterNewsAsync(Params.Of().With("market_id", "aapl-us-vy")));
+        Assert.Equal("unsupported parameter for the websocket_register_news endpoint: market_id", news.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task WebsocketRegisterNews_rejects_market_id()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        var ex = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterNewsAsync(Params.Of().With("market_id", "aapl-us-vy")));
+
+        Assert.Equal("market_id", ex.Param);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(true, "q=earnings&category=business", "category")]
+    [InlineData(true, "q=earnings&exclude_category=sports", "exclude_category")]
+    [InlineData(true, "q=earnings&region=london", "region")]
+    [InlineData(true, "news_type=news&q=earnings", "news_type")]
+    [InlineData(false, "market_id=aapl-us-vy", "market_id")]
+    [InlineData(false, "news_type=market&q=earnings", "news_type")]
+    public async Task Each_register_method_takes_only_its_own_parameters_in_rawQuery(
+        bool market, string rawQuery, string rejected)
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        var ex = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            Register(client, market, Params.Of().With("rawQuery", rawQuery)));
+
+        Assert.Equal(rejected, ex.Param);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Both_register_methods_reject_a_caller_supplied_news_type(bool market)
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        var ex = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            Register(client, market, Params.Of().With("q", "x").With("news_type", "news")));
+
+        Assert.Equal("news_type", ex.Param);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task WebsocketRegisterMarket_with_rawQuery_sends_its_parameters()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        await client.WebsocketRegisterMarketAsync(Params.Of().With("rawQuery", "q=earnings&market_id=aapl-us-vy"));
+
+        var query = QueryOf(handler.Requests.Single());
+        Assert.Equal("earnings", query["q"]);
+        Assert.Equal("aapl-us-vy", query["market_id"]);
+    }
+
+    [Fact]
+    public async Task WebsocketRegisterMarket_keeps_the_shared_validation()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+        await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterMarketAsync(Params.Of().With("q", "a").With("q_in_title", "b")));
+        await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterMarketAsync(Params.Of().With("q", "a").With("sentiment_score", 50)));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void The_market_allowlist_is_the_news_allowlist_without_news_only_filters_plus_market_id()
+    {
+        var news = Constants.Filters[Endpoint.WebsocketRegisterNews];
+        var market = Constants.Filters[Endpoint.WebsocketRegisterMarket];
+
+        var expected = new HashSet<string>(news);
+        expected.ExceptWith(new[] { "category", "exclude_category", "region" });
+        expected.Add("market_id");
+
+        Assert.Equal(25, news.Count);
+        Assert.Equal(23, market.Count);
+        Assert.True(expected.SetEquals(market));
+        Assert.DoesNotContain("news_type", news);
+        Assert.DoesNotContain("news_type", market);
+    }
+
+    [Fact]
+    public async Task WebsocketFetch_passes_stream_type_through_for_market_entries()
+    {
+        var handler = new MockHandler(_ => Resp(HttpStatusCode.OK,
+            "{\"status\":\"success\",\"total_results\":1,\"results\":[{"
+            + "\"registration_id\":\"reg-m\",\"active_clients\":0,"
+            + "\"stream_type\":\"market\",\"query\":{\"market_id\":\"aapl-us-vy\"}}]}"));
+        using var client = ClientWith(handler);
+
+        var response = await client.WebsocketFetchAsync();
+
+        Assert.Equal("market", response.Results[0].GetProperty("stream_type").GetString());
+    }
+
+    [Fact]
+    public async Task NewsDataApiWebSocket_register_methods_reach_the_client()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+        using var ws = new NewsDataApiWebSocket(client);
+
+        await ws.WebsocketRegisterNewsAsync(Params.Of().With("q", "pizza"));
+        await ws.WebsocketRegisterMarketAsync(Params.Of().With("market_id", "aapl-us-vy"));
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("/api/2/websocket/register/news", handler.Requests[0].RequestUri!.AbsolutePath);
+        Assert.Equal("pizza", QueryOf(handler.Requests[0])["q"]);
+        Assert.Equal("/api/2/websocket/register/market", handler.Requests[1].RequestUri!.AbsolutePath);
+        Assert.Equal("aapl-us-vy", QueryOf(handler.Requests[1])["market_id"]);
+    }
+
+    // ---- deprecated WebsocketRegisterAsync ------------------------------------
+
+    [Fact]
+    public async Task Deprecated_register_still_registers_news()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+        using var ws = new NewsDataApiWebSocket(client);
+
+#pragma warning disable CS0618 // deliberate: the deprecated method must keep working
+        var fromClient = await client.WebsocketRegisterAsync(Params.Of()
+            .With("q", "pizza").With("category", "business"));
+        var fromWs = await ws.WebsocketRegisterAsync(Params.Of()
+            .With("q", "pizza").With("category", "business"));
+#pragma warning restore CS0618
+
+        Assert.Equal(2, handler.Requests.Count);
+        foreach (var request in handler.Requests)
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/2/websocket/register/news", request.RequestUri!.AbsolutePath);
+            var query = QueryOf(request);
+            Assert.Equal("pizza", query["q"]);
+            Assert.Equal("business", query["category"]);
+        }
+        Assert.Equal("reg-9", fromClient.Results.GetProperty("registration_id").GetString());
+        Assert.Equal("reg-9", fromWs.Results.GetProperty("registration_id").GetString());
+    }
+
+    [Fact]
+    public async Task Deprecated_register_rejects_market_id_and_news_type()
+    {
+        var handler = RegisterHandler();
+        using var client = ClientWith(handler);
+
+#pragma warning disable CS0618 // deliberate: the deprecated method keeps the news allowlist
+        var marketId = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterAsync(Params.Of().With("market_id", "aapl-us-vy")));
+        var newsType = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterAsync(Params.Of().With("q", "x").With("news_type", "market")));
+        var rawNewsType = await Assert.ThrowsAsync<NewsdataValidationException>(() =>
+            client.WebsocketRegisterAsync(Params.Of().With("rawQuery", "news_type=market&q=x")));
+#pragma warning restore CS0618
+
+        Assert.Equal("market_id", marketId.Param);
+        Assert.Equal("news_type", newsType.Param);
+        Assert.Equal("news_type", rawNewsType.Param);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(typeof(NewsDataApiClient))]
+    [InlineData(typeof(NewsDataApiWebSocket))]
+    public void Deprecated_register_is_marked_obsolete(Type type)
+    {
+        var obsolete = type.GetMethod("WebsocketRegisterAsync")!.GetCustomAttribute<ObsoleteAttribute>();
+
+        Assert.NotNull(obsolete);
+        Assert.False(obsolete!.IsError);
+        Assert.Equal(
+            "WebsocketRegisterAsync is deprecated and will be removed in a future release; "
+            + "use WebsocketRegisterNewsAsync instead, or WebsocketRegisterMarketAsync for market news.",
+            obsolete.Message);
+    }
+
+    [Fact]
+    public void Deprecated_register_endpoint_identifier_is_marked_obsolete()
+    {
+        var field = typeof(Endpoint).GetField("WebsocketRegister")!;
+        var obsolete = field.GetCustomAttribute<ObsoleteAttribute>();
+
+        Assert.Equal("websocket_register", field.GetValue(null));
+        Assert.NotNull(obsolete);
+        Assert.False(obsolete!.IsError);
+        Assert.Equal(
+            "Endpoint.WebsocketRegister is deprecated and will be removed in a future release; "
+            + "use Endpoint.WebsocketRegisterNews instead.",
+            obsolete.Message);
+        Assert.Null(typeof(Endpoint).GetField("WebsocketRegisterNews")!.GetCustomAttribute<ObsoleteAttribute>());
+        Assert.Null(typeof(Endpoint).GetField("WebsocketRegisterMarket")!.GetCustomAttribute<ObsoleteAttribute>());
+    }
+
+    [Theory]
+    [InlineData(typeof(NewsDataApiClient), "WebsocketRegisterNewsAsync")]
+    [InlineData(typeof(NewsDataApiClient), "WebsocketRegisterMarketAsync")]
+    [InlineData(typeof(NewsDataApiWebSocket), "WebsocketRegisterNewsAsync")]
+    [InlineData(typeof(NewsDataApiWebSocket), "WebsocketRegisterMarketAsync")]
+    public void The_new_register_methods_are_not_obsolete(Type type, string method)
+        => Assert.Null(type.GetMethod(method)!.GetCustomAttribute<ObsoleteAttribute>());
+
+    [Theory]
+    [InlineData(typeof(NewsDataApiClient), "WebsocketRegisterNewsAsync")]
+    [InlineData(typeof(NewsDataApiClient), "WebsocketRegisterMarketAsync")]
+    [InlineData(typeof(NewsDataApiWebSocket), "WebsocketRegisterNewsAsync")]
+    [InlineData(typeof(NewsDataApiWebSocket), "WebsocketRegisterMarketAsync")]
+    public void Deprecated_register_has_the_same_signature_as_the_new_methods(Type type, string method)
+    {
+        var deprecated = type.GetMethod("WebsocketRegisterAsync")!;
+        var replacement = type.GetMethod(method)!;
+
+        Assert.Equal(replacement.ReturnType, deprecated.ReturnType);
+        Assert.Equal(typeof(Task<NewsdataResponse>), deprecated.ReturnType);
+        var a = deprecated.GetParameters();
+        var b = replacement.GetParameters();
+        Assert.Equal(b.Length, a.Length);
+        for (var i = 0; i < a.Length; i++)
+        {
+            Assert.Equal(b[i].Name, a[i].Name);
+            Assert.Equal(b[i].ParameterType, a[i].ParameterType);
+            Assert.Equal(b[i].HasDefaultValue, a[i].HasDefaultValue);
+            Assert.Equal(b[i].DefaultValue, a[i].DefaultValue);
+        }
     }
 }
